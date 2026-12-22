@@ -191,6 +191,9 @@ in your repositories. So do the Git settings above and the review records under
 on a fast computer and a few on a slow one, and prints nothing until the first
 suite is done. It needs `jq` as well as the tools above.
 
+Nothing runs the tests on GitHub, so run them before you push or open a pull
+request.
+
 ## License
 
 [MIT](LICENSE). [NOTICE.md](NOTICE.md) credits the people and projects whose work

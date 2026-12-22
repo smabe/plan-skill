@@ -1,6 +1,10 @@
 # Tells clu that main changed. clu ships a copy of these skills, and its workflow
-# refresh-plan-skill.yml then opens or updates a pull request with the new files:
+# refresh-plan-skill.yml then checks the new files and commits them there:
 # https://github.com/smabe/end-of-line
+#
+# That workflow checks that clu still works with the new files, not that the
+# skills do, and nobody has to approve the result. No workflow runs this
+# repository's own tests, so run ./run-tests.sh before a push.
 #
 # The secret CLU_REFRESH_TOKEN is a fine-grained personal access token for the
 # repository smabe/end-of-line alone, with the permission "Actions: Read and
