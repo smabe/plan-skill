@@ -1,0 +1,38 @@
+# Tells clu that main changed. clu ships a copy of these skills, and its workflow
+# refresh-plan-skill.yml then opens or updates a pull request with the new files:
+# https://github.com/smabe/end-of-line
+#
+# The secret CLU_REFRESH_TOKEN is a fine-grained personal access token for the
+# repository smabe/end-of-line alone, with the permission "Actions: Read and
+# write" and no other. It expires on the date chosen when it was made; this
+# workflow then fails until the secret holds a new one.
+name: notify clu
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  start-refresh:
+    # A fork has neither the secret nor a reason to start clu's refresh.
+    if: github.repository == 'smabe/plan-skill'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start clu's refresh
+        env:
+          GH_TOKEN: ${{ secrets.CLU_REFRESH_TOKEN }}
+        run: |
+          renew="Make a fine-grained personal access token for the repository smabe/end-of-line alone, with the permission \"Actions: Read and write\", store it in this repository as the Actions secret CLU_REFRESH_TOKEN, and run this again."
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The secret CLU_REFRESH_TOKEN is missing. $renew"
+            exit 1
+          fi
+          if ! gh api --method POST \
+            repos/smabe/end-of-line/actions/workflows/refresh-plan-skill.yml/dispatches \
+            -f ref=main -f "inputs[pushed_commit]=$GITHUB_SHA"; then
+            echo "::error::GitHub did not start clu's refresh. With 401, 403 or 404 above, the token has expired or lacks access. $renew With 404, also check that refresh-plan-skill.yml is on end-of-line's main."
+            exit 1
+          fi
