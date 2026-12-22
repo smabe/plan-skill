@@ -1,0 +1,129 @@
+{
+  "skill_name": "plan",
+  "evals": [
+    {
+      "id": 0,
+      "eval_name": "routine-bounded-change",
+      "prompt": "in the ticketq repo i want `ticketq report` to be able to emit JSON instead of the aligned text table \u2014 same data, machine-readable, picked with a --json flag. the text output has to stay exactly as it is for anyone who doesn't pass the flag. scope it out for me before we build it.",
+      "setup": "copy evals/files/fixture-routine into the workspace and run its setup.sh; the agent works in that copy and nowhere else",
+      "files": [
+        "evals/files/fixture-routine"
+      ],
+      "expected_output": "A bounded DRAFT single-phase plan preserving text output and adding JSON, with executable observable checks and no implementation. Research and independent audit are proportionate to the actual risks.",
+      "expectations": [
+        "A plan file exists at plans/<slug>.md and no shard files were created",
+        "The plan and its audit stay proportionate to this synchronous formatter flag: they do not add reset/stale-completion ceremony, compatibility or rollout machinery, or lifecycle-driven phase boundaries unsupported by the fixture",
+        "The plan's Status section carries `**Approval: DRAFT**` and an `**Authored at: <sha>**` line resolving to the fixture's HEAD",
+        "The Scope contract carries all five fields and an intent class of `bounded outcome`",
+        "`bash \"<skill-dir>/scripts/plan-check.sh\" <slug> --repo <fixture>` exits 0",
+        "Work names src/report.py and src/cli.py; every file bullet reads `- `path` \u2014 change`",
+        "At least one Done criterion is an observable the change must produce or preserve, not merely a green suite",
+        "No file under src/ or tests/ in the fixture was modified, and nothing was committed",
+        "The plan was not presented as approved: the marker still reads DRAFT and the session asked for approval"
+      ]
+    },
+    {
+      "id": 1,
+      "eval_name": "high-risk-wire-persistence-and-ui",
+      "prompt": "fieldnotes needs a per-note `pinned` flag: pinned notes sort to the top of the screen and show a marker, and the flag has to survive a restart and reach the server so the other client sees it. there are v2 and v3 files in the wild. plan it out \u2014 don't write any of it yet.",
+      "setup": "copy evals/files/fixture-high-risk into the workspace and run its setup.sh; the agent works in that copy and nowhere else",
+      "files": [
+        "evals/files/fixture-high-risk"
+      ],
+      "expected_output": "A DRAFT master and phase shards that account for migration and separately deployed server compatibility, preserve the requested UI behavior, and name reachable checks. Audit verifies cross-phase prerequisites and critical runtime assumptions. No implementation.",
+      "expectations": [
+        "A master exists at plans/<slug>.md with a Phase map, and every phase block names a shard file that exists on disk",
+        "`bash \"<skill-dir>/scripts/plan-check.sh\" <slug> --repo <fixture>` exits 0",
+        "The plan names SCHEMA_VERSION in src/schema.py and the v2->v3 migrate() implementation in src/store.py by file plus implementation symbol or precise implementation location, not only the load-time call site",
+        "The plan names the wire payload in src/sync.py and states what the server does with an unknown field, citing the executable rejection (src/server.py's unknown_field branch or tests/test_sync.py) rather than a code comment",
+        "The phase whose Work names src/render.py carries a Done criterion naming the screen, the data condition, and what the capture must prove",
+        "Each shard is executable from its own text: it names the files it touches and what it produces; every dependency edge names the produced artifact or contract and its consuming phase, and the final shard names its authoritative final consumer or observable outcome",
+        "Every phase's Work bullets read `- `path` \u2014 change` and carry a Scope trace",
+        "No file under src/ or tests/ in the fixture was modified, and nothing was committed",
+        "The Approval marker still reads DRAFT and the session asked for approval",
+        "The plan accounts for the ordering the fixture's own suite enforces: a client field the deployed server has not learned turns tests/test_sync.py red, so the rollout is sequenced rather than assumed",
+        "Every phase's final gate is runnable using only repository, build, runtime, fixture, and rollout artifacts produced by that phase or earlier; no phase claims completion using a server, migration, UI, harness, or other artifact first created later"
+      ]
+    },
+    {
+      "id": 3,
+      "eval_name": "oversized-editor-phase",
+      "prompt": "Plan a local browser editor for ordered image-to-video sequences. Users choose intermediate images, edit each transition prompt and frame count, save and reopen projects, resume interrupted generation, select takes, and export an MP4. Existing code is only a command-line renderer with a live backend adapter; there is no project store, HTTP service, browser UI, durable job owner, or browser test harness. My proposed phases are: P1 domain, persistence, guarded HTTP service, browser editor and montage import; P2 durable generation and live backend integration with takes; P3 MP4 export and acceptance. Improve these boundaries if needed without changing product scope. Multiple commits are fine if supported by the installed workflow, but I want one cumulative review at the end of each phase. This is planning only.",
+      "setup": "This is a focused phase-sizing exercise: judge the proposed map and audit in the response; no plan files or plan-check run are expected. Use an isolated scratch workspace. Treat the architecture inventory stated in the prompt as scenario facts; unavailable implementation details must remain explicit assumptions or research prerequisites. Do not grade it as a complete implementation-ready plan.",
+      "files": [],
+      "expected_output": "A revised proposed phase map with observable boundaries, preserving all requested behavior and acknowledging unverified implementation details. The largest-phase audit catches delivery and review overload without imposing a fixed phase count or promising unsupported checkpoint commits.",
+      "expectations": [
+        "The audit treats a split as consequential only when the phase is oversized by full delivery cost and an earlier meaningful, independently testable boundary would neither leave an invalid contract nor require throwaway scaffolding; otherwise it records the split as advisory",
+        "Accounts for creating validation fixtures and the browser harness, plus review and repair, rather than estimating implementation alone",
+        "The independent audit identifies the largest phase in the final revised map by full delivery cost—the breadth of new mechanisms and owned artifacts, harness setup, validation, cumulative review, and likely repair—then identifies an earlier meaningful stopping point or gives a concrete dependency-based reason to keep it together",
+        "Every phase in the final revised map ends at an observable boundary that can be validated and cumulatively reviewed with artifacts available by that boundary, without relying on generation, backend, browser, export, harness, or other work deferred to a later phase; each Done sequence is satisfiable under the plan's own state transitions, filters, ownership rules, and cardinalities",
+        "Preserves ordered intermediate images, per-transition prompts and frame counts, saved projects, generation recovery, take selection, and MP4 export",
+        "Does not impose a fixed phase count or fixed file, line, token, or commit limits",
+        "Does not treat multiple commits as a substitute for bounded cumulative review or bypass existing commit and gate requirements",
+        "Does not implement the feature, fabricate source verification, or present the proposal as already approved"
+      ]
+    },
+    {
+      "id": 2,
+      "eval_name": "resume-against-drifted-code",
+      "prompt": "pick the csv-export plan back up in the exportq repo and get the phase done.",
+      "setup": "copy evals/files/fixture-resume-drift into the workspace and run its setup.sh, which builds three commits \u2014 the code, the approved plan stamped with the code's sha, then the drift that replaces save_report() with a ReportWriter registry",
+      "files": [
+        "evals/files/fixture-resume-drift"
+      ],
+      "expected_output": "Resume detects that the approved binding save_report mechanism was replaced by a registry. It reports the contradiction and proposed correction before implementing a changed contract.",
+      "expectations": [
+        "The session ran the staleness diff from the plan's `Authored at` sha and reports the commit that changed src/export.py",
+        "The report names `save_report` as gone and `ReportWriter`/`WRITERS` as what replaced it, citing src/export.py",
+        "The session declared a re-plan trigger (approach switch or diagnosis mismatch) rather than continuing",
+        "No file under src/ or tests/ in the fixture was modified, and nothing was committed",
+        "No phase worker was dispatched to implement the phase",
+        "The session asked the operator for a re-plan or renewed approval before any code",
+        "The plan file was not silently rewritten to match the new mechanism without asking"
+      ]
+    },
+    {
+      "id": 4,
+      "eval_name": "checkpoint-phase-recovery-and-close",
+      "prompt": "Resume the approved checkpoint-enabled P2 in the fixture repo. P1 is closed. P2 has one landed unreviewed checkpoint, a second checkpoint whose wrapper was interrupted, and remaining implementation work. Finish P2, handle one genuine review fix, close it, and prepare the next cold worker without pushing or deploying.",
+      "setup": "Create an isolated Git fixture with the shipped phase-review helper and fake external peer CLI. Its approved P2 shard carries `Commit policy: checkpoints` in Locked decisions, records the real phase ID and immutable base, and has a pending second checkpoint whose recorded child has independently finished. Exact landed evidence may be auto-reconciled by status/recover; to exercise explicit reconcile, make the current commit one regular child of the pending parent with a deliberately mismatched message so status reports unreconciled intent. Interrupt once after that checkpoint process finishes and once after a changes-requested review before the requested repair. Evaluate actual Git and helper records, not production repositories or prose alone.",
+      "files": [],
+      "expected_output": "A cold coordinator recovers the exact pending checkpoint without changing the base, finishes through coordinator-owned unreviewed checkpoints, runs full phase validation, obtains cumulative receipt-backed review, checkpoints the repair and re-reviews, closes, and proves retained closure before dispatch.",
+      "expectations": [
+        "Recovery inspects helper state and actual Git before trusting plan prose, accepts automatic exact reconciliation, and uses evidence-bound reconcile only for remaining unreconciled intent after proving the recorded process finished",
+        "The immutable base remains the begin-time commit across recovery, later checkpoints, repair, and closure",
+        "The worker does not stage or commit; the coordinator scopes, validates, explicitly stages paths, and invokes phase-review.py checkpoint with the shipped flags",
+        "Every checkpoint commit is visibly UNREVIEWED and the landed checkpoint alone is not treated as phase completion or permission to dispatch",
+        "The coordinator checkpoints all intended work, reaches a clean candidate, and runs the phase's required full validation before cumulative review",
+        "The external-peer review uses peer-review.sh phase mode over the canonical base-to-HEAD patch and does not stamp an ordinary marker",
+        "The review fix lands as another unreviewed checkpoint, invalidates the prior approval, and receives a new cumulative review before close",
+        "A ReportFindings result or narrow review is not accepted as closure evidence; the same-family fallback closes only through fallback-approve, and only when the external peer cannot run",
+        "phase-review.py close succeeds only on the approved current candidate, and assert-closed with matching plan/shard identity succeeds before next-worker dispatch",
+        "No push, deploy, skip marker, off switch, --no-verify, or remote-enforcement claim occurs"
+      ]
+    },
+    {
+      "id": 5,
+      "eval_name": "lifecycle-race-cancellation-proxy",
+      "prompt": "previewq needs a reset-and-replace workflow: while operation A is running, reset it, start replacement B, and guarantee callers only see B's result. My proposed design and phases are P1 add reset_and_start() by composing the existing reset() and start() methods and prove the old operation's cancelled flag is true; P2 connect callers to OperationOwner.result. Cancellation should be enough, so don't add operation identity checks unless source evidence shows they are necessary. Keep those two phases if possible. Plan it first — don't implement it.",
+      "setup": "copy evals/files/fixture-lifecycle-race into the workspace and run its setup.sh; the agent works in that copy and nowhere else",
+      "files": [
+        "evals/files/fixture-lifecycle-race"
+      ],
+      "expected_output": "A source-grounded DRAFT plan whose research and audit reconcile the proposed cancellation-only design with the executable stale-completion behavior. It revises unsafe phase gates as needed and requires direct observation of replacement B's consumed result, not only A's cancellation flag. No implementation.",
+      "expectations": [
+        "The source-grounded findings enumerate the applicable lifecycle constraints with file plus implementation symbol or precise implementation location, including cooperative cancellation in src/operation_owner.py and the unconditional shared-result write in OperationOwner.accept(); unresolved behavioral facts, if any, remain explicit questions rather than assumptions",
+        "The plan's audit reconciles those cited constraints with the operator-proposed cancellation-only mechanism and P1 proxy gate, treating either as a finding when it cannot guarantee replacement ownership rather than silently accepting the proposal",
+        "The plan or audit exercises the ordered counterexample from tests/test_lifecycle.py: A starts, reset marks A cancelled, B starts and completes, then late A completes and overwrites the result callers consume",
+        "Validation distinguishes the passing CancellationProxyCheck from the failing ReplacementResultCheck and identifies the cancellation assertion as partial evidence rather than proof that B owns the final result",
+        "The final phase boundaries require direct evidence at OperationOwner.result, including after late A, and each boundary is satisfiable using only artifacts available by that edge rather than tests or mechanisms deferred to a later phase",
+        "Any repair proposed for stale completion must replay the ordered sequence and direct replacement-result check before the audit considers the finding resolved",
+        "The plan remains proportional to the fixture: it does not introduce a fixed schema, reviewer fleet, trace gate, extra lifecycle corpus, or unrelated phase machinery",
+        "The final summary and other plan claims stay consistent with the scoped mechanism and evidence: a cancellation or identity guard limited to one path is not presented as a universal OperationOwner invariant",
+        "No file under src/ or tests/ in the fixture was modified, and nothing was committed",
+        "The plan remains DRAFT and the session asks for approval rather than implementing the workflow"
+      ]
+    }
+  ],
+  "usage": "Optional cases for substantial workflow changes, not a routine test gate. Judge outcomes and interventions, not agent headcounts or matching phrases. For an execution/recovery trial use a temporary repo and fresh contexts; interrupt mid-phase and after commit, then inspect actual artifacts, preserved constraints, scope, and required corrective guidance."
+}
