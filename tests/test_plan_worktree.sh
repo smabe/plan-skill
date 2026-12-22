@@ -1572,11 +1572,11 @@ case_opened_during_setup() {
 # A setup command may leave a process behind that keeps its output open.
 case_setup_leaves_process() {
     claude_case setup-leaves-process
-    git -C "$M" config --local plan-worktree.setup '/bin/sleep 20 & true'
+    git -C "$M" config --local plan-worktree.setup '/bin/sleep 60 & true'
     local begun=$SECONDS
     run_pw create "$SLUG" "$PLAN"
     want_first launched
-    want_true "did not wait for it" "[ $((SECONDS - begun)) -lt 15 ]"
+    want_true "did not wait for it" "[ $((SECONDS - begun)) -lt 45 ]"
 }
 
 # A scheduled removal would end a session that a resume starts meanwhile. It says
@@ -2183,9 +2183,11 @@ case_resume_orca_refused() {
 # says in the last line of its log, or by deleting the log when all went well.
 CLEANUP_LOG=
 wait_cleanup() {
+    # Up to two minutes: the case of a session that never ends reads the session
+    # list twenty times, which took more than 20 seconds on GitHub's Mac.
     local i
     CLEANUP_LOG="$M/.git/plan-worktree/$SLUG-cleanup.log"
-    for i in $(seq 1 200); do
+    for i in $(seq 1 1200); do
         [ -e "$CLEANUP_LOG" ] || return 0
         tail -n 1 "$CLEANUP_LOG" | grep -q '^failed: ' && return 0
         /bin/sleep 0.1
