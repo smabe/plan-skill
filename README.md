@@ -6,8 +6,9 @@ change from an idea to reviewed commits:
 - `/plan` researches a change, writes the plan as Markdown files in your
   repository, asks for your approval, and then has a fresh agent implement each
   phase. The plan files hold the progress, so a new session can always continue.
-- `/commit` commits exactly the files the session changed, after checking and
-  reviewing them, and leaves your own uncommitted edits alone.
+- `/commit` commits the files the session changed, after checking and reviewing
+  them, and leaves your other uncommitted files alone. If you edited one of the
+  same files, your edits to it are committed too, and the report says so.
 - `/auto-review` reviews a change with a second model, or with separate agents
   when there is none, and fixes what it finds before the commit.
 - `tdd` is the test-first method that plan workers follow.
