@@ -78,6 +78,14 @@ if [[ ${1:-} == mcp && ${2:-} == get ]]; then
   [[ ${3:-} == xcode && ${FAKE_CODEX_HAS_XCODE:-1} == 1 ]]
   exit
 fi
+# `codex debug models` prints the catalog the launcher picks a sol model from.
+# An empty FAKE_CODEX_CATALOG simulates a CLI where that command fails. Not
+# logged either.
+if [[ ${1:-} == debug && ${2:-} == models ]]; then
+  [[ -n $FAKE_CODEX_CATALOG ]] || exit 1
+  printf '%s\n' "$FAKE_CODEX_CATALOG"
+  exit
+fi
 printf '%s\n' "$*" >>"$FAKE_CODEX_ARGS"
 output=
 want_json=0
@@ -161,6 +169,15 @@ export PATH=$bin_dir:$PATH
 export FAKE_CODEX_ARGS=$test_root/codex-args
 export FAKE_CLAUDE_ARGS=$test_root/claude-args
 export AUTO_REVIEW_REVIEWER=codex
+# The caller's own model override must not decide a result.
+unset AUTO_REVIEW_CODEX_MODEL
+# Out of priority order, with a better-ranked model of another line and a
+# better-ranked hidden sol, so only the right filter and sort pick gpt-9.1-sol.
+export FAKE_CODEX_CATALOG='{"models":[
+  {"slug":"gpt-9-sol","visibility":"list","priority":4},
+  {"slug":"gpt-9.1-sol","visibility":"list","priority":3},
+  {"slug":"gpt-9.2-sol","visibility":"hide","priority":2},
+  {"slug":"gpt-9.2-astra","visibility":"list","priority":1}]}'
 : >"$FAKE_CODEX_ARGS"
 : >"$FAKE_CLAUDE_ARGS"
 
@@ -627,6 +644,52 @@ if grep -Fq 'mcp_servers.xcode' "$FAKE_CODEX_ARGS"; then
   fail 'start configured an xcode MCP server that does not exist, which makes codex reject its config'
 fi
 ok 'start omits the xcode tool limit when no xcode MCP server is configured'
+
+# --- Codex model selection ---------------------------------------------------
+# Starts a Codex round and asserts the model it ran on and recorded.
+expect_start_model() {
+  local label=$1 expected=$2 used
+  rm -rf "$repo/.git/auto-review"
+  : >"$FAKE_CODEX_ARGS"
+  expect_status "$label: the round succeeds" 0 \
+    "$launcher" start --diff-file "$work/scope.diff" --scope s --effort high \
+    --thread-file "$work/model-thread" --output "$work/model-r1.txt"
+  used=$(sed -n 's/.* -m \([^ ]*\) .*/\1/p' "$FAKE_CODEX_ARGS")
+  [[ $used == "$expected" ]] || fail "$label: ran on '$used', expected '$expected'"
+  [[ $(receipt_field model "$(only_receipt)") == "$expected" ]] || fail "$label: the receipt names the wrong model"
+  ok "$label"
+}
+expect_start_model 'start uses the best-ranked listed sol model' gpt-9.1-sol
+no_sol_catalog='{"models":[{"slug":"gpt-9.2-astra","visibility":"list","priority":1}]}'
+for catalog in '' 'not json' "$no_sol_catalog"; do
+  FAKE_CODEX_CATALOG=$catalog expect_start_model "start falls back to the pinned sol when the catalog is '${catalog:-unavailable}'" gpt-6.2-sol
+  expect_stderr 'the launcher says it could not look the model up' 'could not find a sol model'
+done
+
+AUTO_REVIEW_CODEX_MODEL=gpt-9-custom expect_start_model 'AUTO_REVIEW_CODEX_MODEL overrides the lookup' gpt-9-custom
+
+# A sol released between rounds must not change the reviewer of an open thread,
+# including one whose first round failed before it could write a receipt.
+newer_catalog='{"models":[{"slug":"gpt-10-sol","visibility":"list","priority":1}]}'
+expect_resume_model() {
+  local label=$1 expected=$2 used
+  : >"$FAKE_CODEX_ARGS"
+  FAKE_CODEX_CATALOG=$newer_catalog expect_status "$label: the round succeeds" 0 \
+    "$launcher" resume --diff-file "$work/scope.diff" --scope s --effort high \
+    --thread "$(<"$work/model-thread")" --message-file "$work/author-response.md" \
+    --output "$work/model-r2.txt"
+  used=$(sed -n 's/.* -m \([^ ]*\) .*/\1/p' "$FAKE_CODEX_ARGS")
+  [[ $used == "$expected" ]] || fail "$label: ran on '$used', expected '$expected'"
+  ok "$label"
+}
+expect_start_model 'a thread opens on the current sol model' gpt-9.1-sol
+expect_resume_model 'resume keeps the model the thread opened on' gpt-9.1-sol
+AUTO_REVIEW_CODEX_MODEL=gpt-9-custom expect_resume_model 'AUTO_REVIEW_CODEX_MODEL overrides the thread model' gpt-9-custom
+rm -rf "$repo/.git/auto-review"
+FAKE_CODEX_FAIL_EVENT='{"type":"error","message":"network error"}' expect_status 'a first round fails before its receipt' 1 \
+  "$launcher" start --diff-file "$work/scope.diff" --scope s --effort high \
+  --thread-file "$work/model-thread" --output "$work/model-r1.txt"
+expect_resume_model 'resume keeps the model of a thread that has no receipt' gpt-9.1-sol
 
 # A usage-limited reviewer's own explanation reaches the host, together with
 # the instruction to fall back instead of waiting for the limit to reset.

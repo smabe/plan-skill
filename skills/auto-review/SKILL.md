@@ -2,7 +2,7 @@
 name: auto-review
 description: >-
   Run a bounded, receipt-backed code review on the opposite model family:
-  Claude Opus from a Codex session, or Codex gpt-5.6-sol from a Claude session.
+  Claude Opus from a Codex session, or Codex's newest sol model from a Claude session.
   The peer stays read-only while the host adjudicates findings, applies fixes,
   and runs up to four rounds. Ordinary mode stamps a final approved receipt;
   explicit cumulative phase mode retains phase closure evidence and never
@@ -19,8 +19,8 @@ description: >-
 # auto-review — cross-family code review
 
 The launcher chooses the model family opposite the authoring host: **Claude Opus
-reviews work authored in Codex; Codex gpt-5.6-sol reviews work authored in
-Claude**. The peer stays read-only. The host adjudicates findings, applies fixes,
+reviews work authored in Codex; Codex's newest sol model reviews work authored
+in Claude**. The peer stays read-only. The host adjudicates findings, applies fixes,
 and ends with the closing statement described under Operator output.
 
 Origin: the peer launcher, the round discipline, and the receipt mechanism come
@@ -464,7 +464,15 @@ review_thread=$(<"$review_dir/thread")
 ```
 
 The launcher detects the authoring host from its session environment. From
-Claude it pins `gpt-5.6-sol` in Codex's read-only sandbox. From Codex it runs
+Claude it runs the best-ranked sol model in the catalog that `codex debug models`
+prints, in Codex's read-only sandbox. When that yields no sol model, it says so
+and uses the fixed model named in the launcher. A listed model can still be
+refused, because Codex prints a built-in catalog when it cannot fetch the
+account's; use the fallback then. Later rounds keep the model the
+thread opened on, and `AUTO_REVIEW_CODEX_MODEL` overrides both. A thread with no
+`.model` file beside its `.reviewer` file, opened before the launcher recorded
+models, is looked up again on each resume instead, because the model it opened
+on may be retired. From Codex it runs
 Claude Opus in restricted + safe mode with only `Read`, `Glob`, and `Grep`, so
 the peer cannot edit or shell out. Both paths pass the contract at
 `references/review-contract.md`, tell the reviewer where the repo's

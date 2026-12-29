@@ -23,7 +23,9 @@
 set -euo pipefail
 
 uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-codex_model=${AUTO_REVIEW_CODEX_MODEL:-gpt-5.6-sol}
+codex_model=${AUTO_REVIEW_CODEX_MODEL:-}
+# Used only when the model lookup in newest_codex_sol fails.
+codex_fallback_model=gpt-6.2-sol
 claude_model=${AUTO_REVIEW_CLAUDE_MODEL:-opus}
 review_effort=high
 reviewer=${AUTO_REVIEW_REVIEWER:-auto}
@@ -134,6 +136,37 @@ bind_thread_reviewer() {
   temp_file=$(mktemp "$rounds_dir/reviewer.XXXXXX")
   printf '%s\n' "$reviewer" >"$temp_file"
   mv -- "$temp_file" "$binding_file"
+}
+
+# Codex has no version-less model name like Claude's `opus`: `-m` takes an exact
+# slug, and a retired one is refused. So take the best-ranked sol (the lowest
+# priority number) from the CLI's model catalog. The CLI prints a built-in
+# catalog when it cannot fetch the account's, so a listed model can still be
+# refused. The command is a debug one whose output may change without notice, so
+# any failure falls back to a fixed model instead of stopping the review.
+newest_codex_sol() {
+  local slug
+  slug=$(codex debug models </dev/null 2>/dev/null | jq -r '
+    [.models[] | select(.visibility == "list" and (.slug | endswith("-sol")))]
+    | min_by(.priority).slug // empty' 2>/dev/null) || slug=
+  if [[ -z $slug ]]; then
+    slug=$codex_fallback_model
+    printf 'auto-review peer: could not find a sol model with `codex debug models`; using %s\n' "$slug" >&2
+  fi
+  printf '%s\n' "$slug"
+}
+
+# Records the Codex model a thread opened on, so a sol released between rounds
+# cannot change the reviewer mid-review. This is kept beside the reviewer
+# binding, not read from a receipt, because a thread whose first round failed
+# has no receipt and can still be resumed.
+bind_thread_model() {
+  local temp_file
+  [[ $thread =~ $uuid_pattern ]] || return 0
+  mkdir -p -- "$rounds_dir"
+  temp_file=$(mktemp "$rounds_dir/model.XXXXXX")
+  printf '%s\n' "$codex_model" >"$temp_file"
+  mv -- "$temp_file" "$rounds_dir/$thread.model"
 }
 
 require_value() {
@@ -553,6 +586,11 @@ contract=$skill_dir/references/review-contract.md
 command -v jq >/dev/null 2>&1 || fail 'jq is unavailable and is required to capture the peer review thread ID; fall back to the host-native fan-out review'
 if [[ $reviewer == codex ]]; then
   command -v codex >/dev/null 2>&1 || fail 'Codex CLI is unavailable; fall back to the host-native fan-out review'
+  if [[ -z $codex_model && $command_name == resume && -s $rounds_dir/$thread.model ]]; then
+    codex_model=$(<"$rounds_dir/$thread.model")
+  fi
+  [[ -n $codex_model ]] || codex_model=$(newest_codex_sol)
+  review_model=$codex_model
 else
   command -v claude >/dev/null 2>&1 || fail 'Claude CLI is unavailable; fall back to the host-native fan-out review'
 fi
@@ -657,6 +695,7 @@ if [[ $reviewer == codex ]]; then
     # parse would exit on the CLI's plain-text error before it is echoed.
     thread=$(jq -nrR 'first(inputs | fromjson? | objects | select(.type == "thread.started") | .thread_id) // empty' "$event_file")
     bind_thread_reviewer
+    bind_thread_model
     (( reviewer_status == 0 )) || show_reviewer_output "$event_file"
     rm -f -- "$event_file"
     trap - EXIT
