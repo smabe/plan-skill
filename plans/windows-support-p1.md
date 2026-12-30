@@ -5,10 +5,10 @@ on Unix, and the observed answers P5 and P7 are blocked on. It changes no shippe
 file.
 
 ## Current state
-Current: not started
-Next: check the entry conditions
-Blockers: none known; the entry conditions have not been checked on this machine
-Validation: none yet
+Current: done except questions 3, 4 and 6
+Next: the operator accepts the trust prompt in `session-repo`; then those questions, before P7
+Blockers: none for P2 to P6
+Validation: both checks return output and exit status; Unix baseline 11 suites, 0 failed
 
 ## Locked decisions
 - The plan is executed by a Claude Code session on the operator's own Windows PC, in a clone of this repository there (operator, 2026-12-29). The skills that session runs are an older version, already installed there; it changes them only in P8.
@@ -50,7 +50,16 @@ Questions, each answered by an observation and its command:
 9. Does `git worktree remove`, with and without `--force`, delete files outside the worktree through a junction inside it that Git ignores? Use a scratch worktree with a junction to a scratch folder. Claude Code had to repair this fault in its own worktree removal.
 
 ## Decisions & findings
-None yet.
+Observed 2026-12-29: Windows build 26300, Git 2.53.0 (`MSYSTEM=MINGW64`), jq 1.8.1, Claude Code 2.1.268. `python3` is a working Store Python 3.13, `python` 3.12, `py -3` 3.13.
+1. `claude` is a native program; `--version` and `auth status` work from Git Bash.
+2. `/plan demo` reaches a native program as `C:/Program Files/Git/plan demo`; `//plan demo` arrives as `/plan demo`.
+3. Waiting for the operator.
+4. Waiting for the operator.
+5. A process started by native Python outlives its shell plainly, with `DETACHED_PROCESS` and with `CREATE_NO_WINDOW`, the last two with `CREATE_NEW_PROCESS_GROUP`. `CREATE_BREAKAWAY_FROM_JOB` is refused (access denied): the session runs in a job. A process started through WMI (`Win32_Process.Create`, hidden window) is outside that job and survives too. Survival of `claude stop` is still to be tested.
+6. Waiting for the operator.
+7. Skipped with Codex.
+8. Unix: all 11 suites pass. Windows: 8 of the 11 fail before any change; each later phase records its own suites.
+9. **Yes, it deletes them.** `git worktree remove`, with and without `--force`, emptied the target of an ignored junction inside the worktree and exited 0. P7 has to unlink junctions first.
 
 ## Failure modes to anticipate
 - When 3 or 5 fails from inside this session, repeat it once from a Git Bash window with the operator before concluding: a program started by a Claude session may be ended with it.

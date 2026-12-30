@@ -9,6 +9,10 @@ Next: wait for P2 to P7
 Blockers: P2 to P7
 Validation: none yet
 
+## Changes for this PC (operator, 2026-12-29)
+- `~/.claude/skills` is one link to `abe-skills/skills`. With the operator's yes at the time, it is set aside, a real folder takes its place with links to the operator's other skills, the installer runs, and the old link is put back afterwards. Nothing in `abe-skills` changes.
+- The README says that the Codex reviewer is not yet supported on Windows.
+
 ## Locked decisions
 - The README claims for Windows only what this run or an earlier phase showed.
 - Its requirements for Windows: Git for Windows, Python 3.9 or later under any of its usual names, Claude Code; the command line version for background sessions; no WSL.

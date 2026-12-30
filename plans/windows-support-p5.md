@@ -4,10 +4,13 @@ Phase p5 delivers a review by Codex of what Claude wrote on Windows, in ordinary
 and phase mode, and the fallback when Codex cannot run.
 
 ## Current state
-Current: not started
-Next: wait for P1 and P4
-Blockers: P4; P1 question 7
-Validation: none yet
+Current: reduced scope done
+Next: the deferred Codex work, only when the operator asks for it
+Blockers: none
+Validation: selftest 220 on Unix, 12 on Windows
+
+## Reduced scope (operator, 2026-12-29)
+Codex is skipped. This phase delivers only that `start` fails as unavailable on Windows without Codex, so that `/auto-review` uses its fallback, and that the suites name the peer cases they leave out there. The rest of this shard is deferred.
 
 ## Locked decisions
 - Paths given to the reviewer, in arguments and inside the prompt, are in the form a native program opens (`C:/…`), because Git Bash converts an argument that is a path but not a path within a sentence.

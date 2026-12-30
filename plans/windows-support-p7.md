@@ -38,6 +38,9 @@ Validation: none yet
 - The script is over 63,000 bytes; Windows allows 32,767 characters on a command line. `bash` without a path can start WSL's.
 - What the cleanup copies has to be the script as it was when the removal was asked for: the worktree that holds it may be the one removed.
 
+- P1 question 9: Git 2.53.0 empties the target of an ignored junction in a worktree it removes, without `--force` too, and exits 0. So the helper unlinks junctions before any removal, and the printed removal does the same.
+- P1 question 5: `CREATE_BREAKAWAY_FROM_JOB` is refused inside a session. `CREATE_NO_WINDOW` with `CREATE_NEW_PROCESS_GROUP` outlives the shell; WMI's `Win32_Process.Create` leaves the job altogether and is the fallback if `claude stop` ends the first.
+
 ## Failure modes to anticipate
 - The Python launcher can lie in the worktree being removed: the cleanup calls Python only before the removal.
 - The caller's own session has the worktree as its current folder, which blocks the removal on Windows until that session ends.

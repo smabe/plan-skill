@@ -3,13 +3,25 @@
 ## Status & cold-start
 **Approval: APPROVED 2026-12-29**
 **Authored at: 4bb18775671300e3a554f5b169fc6a47f5236272**
-Current: P1 not started
-Read: `plans/windows-support-p1.md`
-Next: on the operator's Windows PC, check P1's entry conditions and start P1
-Blockers: none known; P1 checks the PC first
-Validation: none yet
+Current: P1 to P6 done, except P1 questions 3, 4 and 6; P7 written, its live check open
+Read: `plans/windows-support-p7.md`
+Next: the operator accepts the trust prompt in `session-repo`, then P7's live check
+Blockers: that trust prompt
+Validation: 12 suites pass in the Unix check and in the Windows check
 Audit: cycles 1 and 2 closed clean, each in round 3; A1 to A16 closed.
 Approval provenance: asked to approve the plan, the operator answered that they would run it on their own Windows PC and asked for it to be committed and pushed, and then chose to push `main`. The changes that followed from running it there were made and audited after that answer.
+
+## Execution decisions (operator, 2026-12-29)
+- Run every phase from the text of these files. The installed skills are too old and are not updated; `abe-skills` and the global configuration are not touched. P1's entry condition about installed skills is waived.
+- Ubuntu was installed in WSL for the Unix check only.
+- Codex is skipped. P5 keeps only the fallback: on Windows without Codex `peer-review.sh start` fails as unavailable. Its path and jq work and the real Codex review are deferred.
+- On this PC `~/.claude/skills` is one link to `abe-skills/skills`, not a link for each skill; P8 has to set that link aside.
+
+## Check commands
+Run from Git Bash. The scripts are in `%USERPROFILE%\plan-skill-windows-test\bin`, outside the repository.
+- **Windows check:** `bash win-check.sh [suite...]` starts `/c/Program Files/Git/bin/bash.exe` on each suite in the clone, or on `run-tests.sh`.
+- **Unix check:** `bash unix-check.sh [suite...]` pipes `git ls-files -co --exclude-standard` as a tar into Ubuntu, where a user without root rights unpacks it in its own home, makes a fresh repository of it and runs the suites.
+- Both were shown to see an uncommitted edit and a new file, and to leave branch, index and status unchanged.
 
 ## Goal
 Somebody on Windows with Git for Windows, Python 3.9 or later and Claude Code
