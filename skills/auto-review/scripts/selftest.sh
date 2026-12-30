@@ -63,6 +63,34 @@ only_receipt() {
   printf '%s\n' "${matches[0]}"
 }
 
+# --- Windows ----------------------------------------------------------------
+# The peer reviewer is not ported to Windows, so what counts there is that
+# `start` says so in the words that lead to the fallback, however its paths are
+# written and whether or not the CLI is installed.
+case $OSTYPE in
+  msys*|cygwin*)
+    windows_root=$(cygpath -m "$test_root")
+    git -C "$test_root" init -q -b main repo
+    git -C "$test_root/repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m seed
+    printf 'diff\n' >"$test_root/scope.diff"
+    mkdir "$test_root/installed" "$test_root/none"
+    printf '#!/usr/bin/env bash\ntouch "%s/codex-ran"\n' "$test_root" >"$test_root/installed/codex"
+    chmod +x "$test_root/installed/codex"
+    for form in "$test_root" "$windows_root" "${windows_root//\//\\}"; do
+      for cli in none installed; do
+        PATH="$test_root/$cli:$PATH" expect_status "start is refused with paths below $form, CLI $cli" 1 \
+          "$launcher" start --reviewer codex --repo "$form/repo" --diff-file "$form/scope.diff" \
+          --scope test --thread-file "$form/thread" --output "$form/round-1.txt"
+        expect_stderr 'the refusal leads to the fallback' 'fall back to the host-native fan-out review'
+      done
+    done
+    [[ ! -e $test_root/codex-ran ]] || fail 'the CLI was started'
+    printf 'left out on Windows: every case that runs a peer reviewer, which is not supported there yet\n'
+    printf 'auto-review self-test passed (%d assertions).\n' "$pass_count"
+    exit 0
+    ;;
+esac
+
 # --- fake codex -------------------------------------------------------------
 # Writes the scripted final message to the -o path and, under --json, emits the
 # thread.started event the launcher parses with jq. FAKE_CODEX_MARKER picks the

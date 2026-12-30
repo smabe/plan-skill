@@ -22,6 +22,9 @@
 #     that was reviewed.
 set -euo pipefail
 
+on_windows=0
+case $OSTYPE in msys*|cygwin*) on_windows=1 ;; esac
+
 uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 codex_model=${AUTO_REVIEW_CODEX_MODEL:-}
 # Used only when the model lookup in newest_codex_sol fails.
@@ -99,6 +102,8 @@ reviewer_failed() {
 absolute_path() {
   if [[ $1 == /* ]]; then
     printf '%s\n' "$1"
+  elif (( on_windows )) && [[ $1 == [A-Za-z]:[/\\]* ]]; then
+    printf '%s\n' "${1//\\//}"
   else
     printf '%s/%s\n' "$initial_directory" "$1"
   fi
@@ -583,6 +588,9 @@ contract=$skill_dir/references/review-contract.md
 # A missing peer CLI is a machine capability failure, not a review result. Route
 # it to the skill's host-native fan-out rather than silently reviewing with the
 # authoring model in this launcher.
+# On Windows the way to the reviewer (its paths, and jq's line ends) is not ported
+# yet, so there the peer counts as missing even when its CLI is installed.
+(( ! on_windows )) || fail 'the peer reviewer is not supported on Windows yet; fall back to the host-native fan-out review'
 command -v jq >/dev/null 2>&1 || fail 'jq is unavailable and is required to capture the peer review thread ID; fall back to the host-native fan-out review'
 if [[ $reviewer == codex ]]; then
   command -v codex >/dev/null 2>&1 || fail 'Codex CLI is unavailable; fall back to the host-native fan-out review'
