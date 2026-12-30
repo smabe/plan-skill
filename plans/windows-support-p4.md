@@ -3,10 +3,10 @@
 Phase p4 delivers every `phase-review.py` command on Windows.
 
 ## Current state
-Current: not started
-Next: wait for P2
-Blockers: P2
-Validation: none yet
+Current: done
+Next: P5
+Blockers: none
+Validation: review: 4 findings, 3 repaired, 1 recorded below; suite passes in both checks (227 Unix, 217 Windows)
 
 ## Locked decisions
 - The record format does not change, and records made on macOS and Linux stay byte for byte what they are.
@@ -44,6 +44,8 @@ process check  OpenProcess and GetExitCodeProcess through ctypes
 - Opening the folder fails on Windows after the replace has happened, so a plain port would report a successful write as failed.
 - `os.fspath` on a relative path gives `auto-review\rounds\…`, which the record's own validator refuses.
 - With a Python child between, the recorded process is Git's parent. If somebody ends only that child, Git could still land its commit; the second locked rule for Windows is about this.
+- The children of a Python from the Microsoft Store leave their parent's job, so Git is started suspended and put into the job before it runs. A program that a hook starts through such a Python still outlives the recorded process; Git, which would make the commit, does not.
+- Review: `reconcile --disposition failed` could retire a commit that landed between its reading of HEAD and the process check, on every platform. HEAD is now read again.
 
 ## Failure modes to anticipate
 - Windows can free a dead process's lock a moment late: the test waits, with a bound.

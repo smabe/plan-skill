@@ -17,13 +17,29 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable, Iterator, Mapping
 import uuid
 
+# Windows has neither flock nor fork nor process groups that can be asked for.
+# What it keeps: one writer at a time under a lock the system frees when its
+# holder dies; a reader sees the old record or the new one; Git starts only after
+# its process is recorded; recover never takes a live committer for a dead one.
+# What it does not: private mode bits (the folder's permissions apply), a rename
+# that survives a power loss, and several readers at once (a second one waits
+# briefly and then reports busy).
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    import ctypes
+    from ctypes import wintypes
 try:
     import fcntl
-except ImportError:  # Windows
+except ImportError:
     fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None  # type: ignore[assignment]
 
 
 SCHEMA_VERSION = 1
@@ -198,6 +214,10 @@ def _git(
 ) -> subprocess.CompletedProcess[Any]:
     env = os.environ.copy()
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    # Git writes UTF-8; the locale on Windows is a code page.
+    decoding = (
+        {"encoding": "utf-8", "errors": "surrogateescape"} if text and WINDOWS else {}
+    )
     result = subprocess.run(
         ["git", "-C", os.fspath(repo), *args],
         stdout=subprocess.PIPE,
@@ -205,6 +225,7 @@ def _git(
         text=text,
         env=env,
         check=False,
+        **decoding,
     )
     if check and result.returncode != 0:
         error = (
@@ -260,6 +281,29 @@ def _path_sort_key(value: str) -> bytes:
     return value.encode("utf-8", errors="surrogateescape")
 
 
+def _sync_directory(path: Path) -> None:
+    if WINDOWS:  # a folder cannot be opened there
+        return
+    directory_fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _despite_readers(action: Callable[[], None]) -> None:
+    """Run a replace or unlink, which Windows refuses while the file is open."""
+
+    deadline = time.monotonic() + (2.0 if WINDOWS else 0.0)
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def _atomic_write_json(
     path: Path,
     value: Mapping[str, Any],
@@ -274,19 +318,16 @@ def _atomic_write_json(
     )
     temporary = Path(temporary_name)
     try:
-        os.fchmod(descriptor, 0o600)
+        if not WINDOWS:
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(_canonical_bytes(value))
             stream.flush()
             os.fsync(stream.fileno())
         if before_replace is not None:
             before_replace()
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _despite_readers(lambda: os.replace(temporary, path))
+        _sync_directory(path.parent)
     finally:
         with contextlib.suppress(FileNotFoundError):
             temporary.unlink()
@@ -299,29 +340,22 @@ def _atomic_write_bytes(path: Path, value: bytes) -> None:
     )
     temporary = Path(temporary_name)
     try:
-        os.fchmod(descriptor, 0o600)
+        if not WINDOWS:
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(value)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _despite_readers(lambda: os.replace(temporary, path))
+        _sync_directory(path.parent)
     finally:
         with contextlib.suppress(FileNotFoundError):
             temporary.unlink()
 
 
 def _atomic_unlink(path: Path) -> None:
-    path.unlink()
-    directory_fd = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
+    _despite_readers(path.unlink)
+    _sync_directory(path.parent)
 
 
 def _sha256_bytes(value: bytes) -> str:
@@ -943,6 +977,41 @@ def _lock_owner(path: Path) -> dict[str, Any] | None:
         return {"diagnostic": "unreadable lock owner"}
 
 
+# Windows' lock is on one byte far past the owner text, because a locked byte
+# cannot be read and the owner has to be.
+WINDOWS_LOCK_OFFSET = 1 << 30
+WINDOWS_READER_WAIT_SECONDS = 1.0
+
+
+def _take_lock(descriptor: int, *, shared: bool) -> None:
+    """Take the lock without blocking; OSError EACCES or EAGAIN when it is held."""
+
+    if fcntl is not None:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+        return
+    # This lock is always exclusive. Another reader is gone in a moment, and
+    # Windows can free a dead holder's lock a moment late.
+    deadline = time.monotonic() + (WINDOWS_READER_WAIT_SECONDS if shared else 0.0)
+    while True:
+        os.lseek(descriptor, WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            return
+        except OSError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(0.05)
+
+
+def _release_lock(descriptor: int) -> None:
+    if fcntl is not None:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        return
+    os.lseek(descriptor, WINDOWS_LOCK_OFFSET, os.SEEK_SET)
+    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+
+
 class PhaseStore:
     def __init__(self, snapshot: GitSnapshot):
         self.snapshot = snapshot
@@ -955,7 +1024,7 @@ class PhaseStore:
     def lock(
         self, operation: str, *, shared: bool = False
     ) -> Iterator[dict[str, Any] | None]:
-        if fcntl is None:
+        if fcntl is None and msvcrt is None:
             raise PhaseFailure(
                 "LOCK_UNSUPPORTED",
                 "this system has no file lock that phase operations can use",
@@ -970,11 +1039,11 @@ class PhaseStore:
         if not shared:
             self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_RDONLY if shared else os.O_RDWR | os.O_CREAT
+        flags |= getattr(os, "O_BINARY", 0)
         descriptor = os.open(self.lock_path, flags, 0o600)
-        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
         try:
             try:
-                fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+                _take_lock(descriptor, shared=shared)
             except OSError as error:
                 if error.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
@@ -1012,7 +1081,7 @@ class PhaseStore:
                     os.fsync(descriptor)
         finally:
             with contextlib.suppress(OSError):
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
+                _release_lock(descriptor)
             os.close(descriptor)
 
     def record_path(self, phase_id: str) -> Path:
@@ -1255,7 +1324,70 @@ def _commit_binding_mismatches(
     return mismatches
 
 
+def _windows_process_start(pid: int) -> dt.datetime | None:
+    """When the running process with this ID started.
+
+    ProcessLookupError when none runs, None when Windows does not say. This
+    never sends signal 0, which is Ctrl+C there.
+    """
+
+    kernel32 = _kernel32()
+    # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+    handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)
+    if not handle:
+        if ctypes.get_last_error() == 87:  # ERROR_INVALID_PARAMETER: no such process
+            raise ProcessLookupError(pid)
+        return None
+    try:
+        # Signaled only once its handles are closed. Its exit code is set
+        # earlier, while the job that ends Git is still held.
+        waited = kernel32.WaitForSingleObject(handle, 0)
+        if waited == 0:
+            raise ProcessLookupError(pid)
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if waited != 258 or not kernel32.GetProcessTimes(
+            handle, *(ctypes.byref(item) for item in times)
+        ):
+            return None
+        ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+        return dt.datetime(1601, 1, 1, tzinfo=dt.timezone.utc) + dt.timedelta(
+            microseconds=ticks // 10
+        )
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _windows_process_state(pending: Mapping[str, Any]) -> str:
+    git_pid = pending["git_pid"]
+    try:
+        started = _windows_process_start(git_pid or pending["wrapper_pid"])
+    except ProcessLookupError:
+        # The job of the recorded process ends Git with it, but not at the very
+        # same moment.
+        time.sleep(0.2)
+        return "dead"
+    if git_pid is None or started is None:
+        return "ambiguous"
+    # The number can belong to another process by now. The recorded one was made
+    # between these two times.
+    slack = dt.timedelta(seconds=1)
+    earliest = dt.datetime.fromisoformat(pending["prepared_at"].replace("Z", "+00:00"))
+    latest = dt.datetime.fromisoformat(
+        pending["git_started_at"].replace("Z", "+00:00")
+    )
+    return "live" if earliest - slack <= started <= latest + slack else "ambiguous"
+
+
+def _process_group(pid: int) -> int:
+    if not WINDOWS:
+        return os.getpgid(pid)
+    _windows_process_start(pid)
+    return pid
+
+
 def _pending_process_state(pending: Mapping[str, Any]) -> str:
+    if WINDOWS:
+        return _windows_process_state(pending)
     git_pid = pending["git_pid"]
     if git_pid is None:
         pid = pending["wrapper_pid"]
@@ -1326,6 +1458,11 @@ def _reconcile_pending_checkpoint(
     )
     if process_state != "dead":
         return record, process_state
+    # Git can have landed the commit and ended since HEAD was read above.
+    if resolve_snapshot(store.snapshot.worktree).head != snapshot.head:
+        return _reconcile_pending_checkpoint(
+            store, record, child_confirmed_complete=child_confirmed_complete
+        )
     previous = copy.deepcopy(record)
     record["pending_checkpoint"] = None
     record["updated_at"] = _utc_now()
@@ -1929,6 +2066,8 @@ def reconcile_checkpoint(
                 EXIT_BUSY,
                 {"process_state": process_state, "token": token},
             )
+        # Git can have landed the commit and ended since the snapshot above.
+        snapshot = resolve_snapshot(snapshot.worktree)
         if snapshot.head != asserted_head or snapshot.tree != asserted_tree:
             raise PhaseFailure(
                 "RECONCILIATION_EVIDENCE_MISMATCH",
@@ -2028,6 +2167,184 @@ def _checkpoint_pending_for_token(
     return pending
 
 
+def _commit_command(repo: str, subject: str, token: str) -> list[str]:
+    trailer = f"Phase-Checkpoint-Token: {token}"
+    return ["git", "-C", repo, "commit", "-m", subject, "-m", trailer]
+
+
+def _start_checkpoint_git(
+    repo: str, subject: str, token: str
+) -> tuple[int, int, int, Any, Callable[[], int]]:
+    """Start the process that becomes, or on Windows runs, `git commit`.
+
+    It waits for one byte on the returned descriptor, so its ID can be recorded
+    first. Returns its ID, its process group, that descriptor, the log of its
+    output, and a function that waits for its exit code.
+    """
+
+    if WINDOWS:
+        return _spawn_checkpoint_git(repo, subject, token)
+    pid, group, start_fd, git_log = _fork_checkpoint_git(repo, subject, token)
+
+    def wait() -> int:
+        while True:
+            try:
+                _waited_pid, wait_status = os.waitpid(pid, 0)
+            except InterruptedError:
+                continue
+            return os.waitstatus_to_exitcode(wait_status)
+
+    return pid, group, start_fd, git_log, wait
+
+
+HELD_CHILD_ARGUMENT = "--held-git-child"
+JOB_KILL_ON_CLOSE = 0x2000
+
+
+def _kernel32() -> Any:
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.WaitForSingleObject.restype = wintypes.DWORD
+    kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+        ctypes.POINTER(wintypes.FILETIME)
+    ] * 4
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    return kernel32
+
+
+def _limit_job(kernel32: Any, job: Any, limit_flags: int) -> None:
+    class BasicLimits(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", BasicLimits),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = limit_flags
+    if not kernel32.SetInformationJobObject(
+        job, 9, ctypes.byref(limits), ctypes.sizeof(limits)
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _held_git_child(repo: str, subject: str, token: str) -> int:
+    """The recorded process on Windows, which runs Git as its child.
+
+    Ending a process there does not end its children, so this one first puts
+    itself into a job that only it holds, and whose end is the end of Git and its
+    hooks. (Not of a program that a hook starts through a Python from the Microsoft
+    Store: that one leaves the job, but Git, which would make the commit, does
+    not.) Git is put there too before it runs, because the children of a Python
+    from the Microsoft Store leave their parent's job. When the job cannot be
+    made, this one stops before saying that it is ready and no commit is started:
+    a recorded process that is gone always means that Git is too.
+    """
+
+    kernel32 = _kernel32()
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        raise ctypes.WinError(ctypes.get_last_error())
+    _limit_job(kernel32, job, JOB_KILL_ON_CLOSE)
+    if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+        raise ctypes.WinError(ctypes.get_last_error())
+    os.write(sys.stdout.fileno(), f"{os.getpid()}\n".encode())
+    if os.read(sys.stdin.fileno(), 1) != b"1":
+        return 125
+    environment = os.environ.copy()
+    environment[CHECKPOINT_TOKEN_ENV] = token
+    git = subprocess.Popen(
+        _commit_command(repo, subject, token),
+        stdin=subprocess.DEVNULL,
+        stdout=sys.stderr,
+        stderr=sys.stderr,
+        env=environment,
+        creationflags=0x4,  # CREATE_SUSPENDED
+    )
+    git_handle = wintypes.HANDLE(int(git._handle))  # type: ignore[attr-defined]
+    resume = ctypes.WinDLL("ntdll").NtResumeProcess
+    resume.argtypes = [wintypes.HANDLE]
+    if (
+        not kernel32.AssignProcessToJobObject(job, git_handle)
+        or resume(git_handle) != 0
+    ):
+        git.kill()
+        git.wait()
+        print("Git could not be tied to the recorded process", file=sys.stderr)
+        return 125
+    returncode = git.wait()
+    # A process that a hook left running is allowed to go on, as elsewhere.
+    _limit_job(kernel32, job, 0)
+    return returncode
+
+
+def _spawn_checkpoint_git(
+    repo: str, subject: str, token: str
+) -> tuple[int, int, int, Any, Callable[[], int]]:
+    git_log = tempfile.TemporaryFile()
+    try:
+        child = subprocess.Popen(
+            [sys.executable, "-X", "utf8", "-I", os.path.abspath(__file__)]
+            + [HELD_CHILD_ARGUMENT, repo, subject, token],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=git_log,
+            bufsize=0,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW,
+        )
+    except OSError:
+        git_log.close()
+        raise
+    assert child.stdin is not None and child.stdout is not None
+    # The child names itself: sys.executable can be a stub that starts Python.
+    with child.stdout:
+        ready = child.stdout.readline().strip()
+    start_fd = os.dup(child.stdin.fileno())
+    child.stdin.close()
+    if not ready.isdigit():
+        os.close(start_fd)
+        child.wait()
+        git_log.seek(0)
+        said = git_log.read().decode("utf-8", errors="replace").strip()
+        git_log.close()
+        raise OSError(
+            "checkpoint Git child failed before process ownership was established"
+            + (f": {said.splitlines()[-1]}" if said else "")
+        )
+    pid = int(ready)
+    # Python takes an exit code above 2**31, as of a crash, only as a negative one.
+    return pid, pid, start_fd, git_log, lambda: child.wait() & 0xFFFFFFFF
+
+
 def _fork_checkpoint_git(
     repo: str, subject: str, token: str
 ) -> tuple[int, int, int, Any]:
@@ -2058,12 +2375,7 @@ def _fork_checkpoint_git(
             os.dup2(git_log.fileno(), sys.stderr.fileno())
             environment = os.environ.copy()
             environment[CHECKPOINT_TOKEN_ENV] = token
-            trailer = f"Phase-Checkpoint-Token: {token}"
-            os.execvpe(
-                "git",
-                ["git", "-C", repo, "commit", "-m", subject, "-m", trailer],
-                environment,
-            )
+            os.execvpe("git", _commit_command(repo, subject, token), environment)
         except BaseException:
             os._exit(127)
     os.close(read_fd)
@@ -2151,7 +2463,7 @@ def checkpoint(
         store.write_record(record, previous=previous)
 
     try:
-        git_pid, process_group, start_fd, git_log = _fork_checkpoint_git(
+        git_pid, process_group, start_fd, git_log, wait_for_git = _start_checkpoint_git(
             snapshot.worktree, subject, token
         )
     except OSError as error:
@@ -2190,13 +2502,7 @@ def checkpoint(
     finally:
         os.close(start_fd)
 
-    while True:
-        try:
-            _waited_pid, wait_status = os.waitpid(git_pid, 0)
-            break
-        except InterruptedError:
-            continue
-    git_returncode = os.waitstatus_to_exitcode(wait_status)
+    git_returncode = wait_for_git()
     git_log.seek(0)
     git_output = git_log.read().decode("utf-8", errors="replace")
     git_log.close()
@@ -2276,7 +2582,7 @@ def hook_authorize(repo: str, token: str, git_pid: int) -> dict[str, Any]:
                 EXIT_REFUSED,
             )
         try:
-            actual_group = os.getpgid(git_pid)
+            actual_group = _process_group(git_pid)
         except (ProcessLookupError, PermissionError) as error:
             raise PhaseFailure(
                 "CHECKPOINT_PROCESS_MISMATCH",
@@ -2595,7 +2901,7 @@ def fallback_approve(repo: str, phase_id: str, report_file: str) -> dict[str, An
             "status": "fallback-approved",
             "receipt": None,
             "fallback_report": {
-                "path": os.fspath(retained.relative_to(Path(snapshot.git_dir))),
+                "path": retained.relative_to(Path(snapshot.git_dir)).as_posix(),
                 "sha256": _sha256_bytes(report_bytes),
             },
             "started_at": timestamp,
@@ -2758,11 +3064,11 @@ def review_complete(
             snapshot.worktree, snapshot, "retaining phase review output"
         )
         reference = {
-            "path": os.fspath(receipt_path.relative_to(Path(snapshot.git_dir))),
+            "path": receipt_path.relative_to(Path(snapshot.git_dir)).as_posix(),
             "sha256": _sha256_file(receipt_path),
-            "output_path": os.fspath(
-                retained_output_path.relative_to(Path(snapshot.git_dir))
-            ),
+            "output_path": retained_output_path.relative_to(
+                Path(snapshot.git_dir)
+            ).as_posix(),
             "output_sha256": output_sha256,
         }
         previous = copy.deepcopy(record)
@@ -3294,4 +3600,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == [HELD_CHILD_ARGUMENT]:
+        code = _held_git_child(*sys.argv[2:])
+        raise SystemExit(code - (1 << 32) if code >= 1 << 31 else code)
     raise SystemExit(main())

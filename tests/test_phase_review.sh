@@ -13,6 +13,13 @@ NO_HOOKS="$TMP/no-hooks"
 mkdir -p "$NO_HOOKS"
 trap 'rm -rf "$TMP"' EXIT
 
+# On Windows a commit gate is not tested: the hooks below ask for \$PPID, which is
+# bash's own number there and not a Windows one, and no gate ships here. The
+# cases that need one are left out by name, and the others run with plain hooks.
+WINDOWS=no
+case "$OSTYPE" in msys* | cygwin*) WINDOWS=yes ;; esac
+left_out() { printf 'left out on Windows: %s\n' "$1"; }
+
 PASS=0
 FAIL=0
 LAST_OUT=
@@ -27,6 +34,7 @@ json_value() {
 import json
 import sys
 
+sys.stdout.reconfigure(newline="\n")
 value = json.load(open(sys.argv[1], encoding="utf-8"))
 for component in sys.argv[2].split("."):
     value = value[component]
@@ -80,6 +88,7 @@ make_repo() {
     git -C "$repo" config user.name Fixture
     git -C "$repo" config user.email fixture@example.invalid
     git -C "$repo" config core.hooksPath "$NO_HOOKS"
+    git -C "$repo" config core.autocrlf false
     printf 'ignored/\n' >"$repo/.gitignore"
     printf 'seed\n' >"$repo/seed.txt"
     git -C "$repo" add .gitignore seed.txt
@@ -95,6 +104,11 @@ make_repo() {
 install_phase_hooks() {
     local repo=$1 hooks="$TMP/hooks-$2"
     mkdir -p "$hooks"
+    if [ "$WINDOWS" = yes ]; then
+        git -C "$repo" config core.hooksPath "$hooks"
+        printf '%s\n' "$hooks"
+        return
+    fi
     cat >"$hooks/pre-commit" <<EOF
 #!/usr/bin/env bash
 own=\$(git rev-parse --git-common-dir)/hooks/pre-commit
@@ -206,6 +220,7 @@ rounds = git_dir / "auto-review" / "rounds"
 rounds.mkdir(parents=True, exist_ok=True)
 path = rounds / f"{phase}-{attempt['attempt_id']}.phase-receipt.json"
 path.write_text(json.dumps(receipt, sort_keys=True) + "\n")
+sys.stdout.reconfigure(newline="\n")
 print(path)
 PY
 }
@@ -367,7 +382,9 @@ with store.lock("atomic-crash-fixture"):
     record = json.loads(path.read_text())
     record["updated_at"] = "replacement-that-must-not-land"
     module._atomic_write_json(
-        path, record, before_replace=lambda: os.kill(os.getpid(), signal.SIGKILL)
+        path, record, before_replace=lambda: os.kill(
+            os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows ends it by either
+        )
     )
 PY
 ATOMIC_PID=$!
@@ -1163,6 +1180,9 @@ fi
 # helper invocation can.
 printf 'two\n' >"$CHECKPOINT/two.sh"
 git -C "$CHECKPOINT" add two.sh
+if [ "$WINDOWS" = yes ]; then
+    left_out "a spent checkpoint token, and one of another worktree, which only a commit gate refuses"
+else
 BEFORE=$(git -C "$CHECKPOINT" rev-parse HEAD)
 PHASE_REVIEW_CHECKPOINT_TOKEN=$CHECKPOINT_TOKEN \
     git -C "$CHECKPOINT" commit -qm "reused token attempt" >/dev/null 2>&1
@@ -1171,6 +1191,7 @@ if [ "$REUSE_RC" -ne 0 ] && [ "$(git -C "$CHECKPOINT" rev-parse HEAD)" = "$BEFOR
     ok
 else
     bad "a spent checkpoint token authorized another commit"
+fi
 fi
 expect_ok "second explicit checkpoint did not land" "$CHECKPOINT" checkpoint \
     --phase-id "$CHECKPOINT_PHASE" --message "second partial checkpoint" --path two.sh
@@ -1182,6 +1203,7 @@ fi
 
 # Checkpoint tokens and active state are scoped to the absolute worktree Git
 # directory, not the repository's common object store.
+if [ "$WINDOWS" = no ]; then
 CHECKPOINT_LINKED="$TMP/checkpoint-linked"
 git -C "$CHECKPOINT" worktree add -q -b checkpoint-linked "$CHECKPOINT_LINKED"
 printf 'linked\n' >"$CHECKPOINT_LINKED/linked.sh"
@@ -1198,6 +1220,7 @@ else
 fi
 git -C "$CHECKPOINT_LINKED" reset -q -- linked.sh
 rm -f "$CHECKPOINT_LINKED/linked.sh"
+fi
 
 printf 'wrong path\n' >"$CHECKPOINT/wrong.sh"
 git -C "$CHECKPOINT" add wrong.sh
@@ -1214,6 +1237,9 @@ rm -f "$CHECKPOINT/wrong.sh"
 
 # A repository pre-commit runs before phase authorization. If it changes the
 # exact index, the checkpoint is refused and all staged bytes remain visible.
+if [ "$WINDOWS" = yes ]; then
+    left_out "a hook that changes the index, which only a commit gate refuses"
+else
 INJECT=$(make_repo hook-injection)
 install_phase_hooks "$INJECT" hook-injection >/dev/null
 mkdir -p "$INJECT/.git/hooks"
@@ -1241,6 +1267,7 @@ else
     bad "hook mutation was discarded, committed, or left reusable permission"
 fi
 rm -f "$INJECT/.git/hooks/pre-commit"
+fi
 
 # A later commit-msg refusal also consumes the invocation. Retrying requires a
 # new helper call, even if the staged bytes are unchanged.
@@ -1305,7 +1332,7 @@ python3 "$HELPER" --repo "$HELD" checkpoint --phase-id "$HELD_PHASE" \
 HELD_WRAPPER=$!
 for _attempt in {1..100}; do [ -s "$HELD_READY" ] && break; sleep 0.05; done
 if [ -s "$HELD_READY" ] \
-   && [ "$(json_value "$HELD_RECORD" pending_checkpoint.state)" = gate-authorized ]; then
+   && [ "$(json_value "$HELD_RECORD" pending_checkpoint.state)" = "$([ "$WINDOWS" = yes ] && echo running || echo gate-authorized)" ]; then
     ok
 else
     bad "held commit-msg fixture never reached the authorized child window"
@@ -1420,6 +1447,9 @@ fi
 # With the phase post hook installed, block only the repository-owned post
 # hook. The record must already be reconciled before that chained hook releases,
 # proving post-commit-notify itself ran rather than wrapper/status fallback.
+if [ "$WINDOWS" = yes ]; then
+    left_out "the notification after a commit, which a commit gate sends"
+else
 POST_NOTIFY=$(make_repo post-notify)
 install_phase_hooks "$POST_NOTIFY" post-notify >/dev/null
 POST_NOTIFY_READY="$TMP/post-notify.ready"
@@ -1453,6 +1483,7 @@ fi
 : >"$POST_NOTIFY_RELEASE"
 wait "$POST_NOTIFY_WRAPPER"
 if [ $? -eq 0 ]; then ok; else bad "checkpoint wrapper failed after post notification proof"; fi
+fi
 
 # An unexpected single-parent commit cannot be auto-adopted, but status remains
 # inspectable and the operator can name the exact current head/tree and pending
@@ -1502,6 +1533,32 @@ for _attempt in {1..100}; do
         && break
     sleep 0.05
 done
+# Git can land the commit and end just after a manual reconcile read HEAD. The
+# commit is then there, so "failed" is refused and the intent stays.
+git -C "$RECONCILE" update-ref refs/heads/main "$RECONCILE_PARENT"
+if python3 - "$HELPER" "$RECONCILE" "$RECONCILE_PHASE" "$RECONCILE_TOKEN" "$RECONCILE_PARENT" \
+    "$RECONCILE_PARENT_TREE" "$RECONCILE_PROCESS" "$RECONCILE_COMMIT" <<'PY'
+import importlib.util, subprocess, sys
+helper, repo, phase, token, head, tree, pid, commit = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("phase_review", helper)
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+
+
+def lands_now(pending):
+    subprocess.run(["git", "-C", repo, "update-ref", "refs/heads/main", commit], check=True)
+    return "dead"
+
+
+module._pending_process_state = lands_now
+try:
+    module.reconcile_checkpoint(repo, phase, token, "failed", head, tree, int(pid))
+except module.PhaseFailure as error:
+    sys.exit(0 if error.code == "RECONCILIATION_EVIDENCE_MISMATCH" else 1)
+sys.exit(1)
+PY
+then ok; else bad "a manual failed disposition retired a commit that had just landed"; fi
 if [ "$LAST_RC" -eq 0 ] \
    && [ "$(json_value "$LAST_OUT" checkpoint_diagnostic.code)" = CHECKPOINT_RECONCILIATION_REQUIRED ]; then
     ok
@@ -1535,6 +1592,72 @@ if [ "$LAST_RC" -eq 0 ] \
     ok
 else
     bad "explicit evidence-bound reconciliation did not adopt the named unreviewed commit"
+fi
+
+# A reader that has the record open, as a virus scanner can, does not make a
+# write fail.
+READER=$(make_repo open-reader)
+expect_ok "open-reader fixture begin failed" "$READER" begin --plan fixture-plan --shard p3
+READER_PHASE=$(phase_id_from_last)
+printf 'x\n' >"$READER/x.sh"
+git -C "$READER" add x.sh
+python3 - "$(record_of "$READER" "$READER_PHASE")" "$TMP/reader.stop" <<'PY' &
+import os, sys, time
+deadline = time.monotonic() + 60
+while not os.path.exists(sys.argv[2]) and time.monotonic() < deadline:
+    try:
+        with open(sys.argv[1], "rb") as stream:
+            stream.read()
+            open(sys.argv[2] + ".open", "w").close()
+            time.sleep(0.7)
+    except OSError:
+        pass
+    time.sleep(0.05)
+PY
+READER_PID=$!
+for _attempt in {1..200}; do [ -e "$TMP/reader.stop.open" ] && break; sleep 0.05; done
+expect_ok "a reader with the record open made a checkpoint fail" "$READER" checkpoint \
+    --phase-id "$READER_PHASE" --message "read meanwhile" --path x.sh
+: >"$TMP/reader.stop"
+wait "$READER_PID"
+
+# On Windows the recorded process is Git's parent. Ending only that one has to
+# end Git and its hook, or a commit could land after recovery said dead.
+if [ "$WINDOWS" = yes ]; then
+    CHILD=$(make_repo child-ended)
+    CHILD_HOOKS=$(install_phase_hooks "$CHILD" child-ended)
+    CHILD_READY="$TMP/child.ready"
+    CHILD_RELEASE="$TMP/child.release"
+    export CHILD_READY CHILD_RELEASE
+    cat >"$CHILD_HOOKS/commit-msg" <<'EOF'
+#!/usr/bin/env bash
+printf 'ready\n' >"$CHILD_READY"
+while [ ! -e "$CHILD_RELEASE" ]; do sleep 0.05; done
+EOF
+    expect_ok "child-ended fixture begin failed" "$CHILD" begin --plan fixture-plan --shard p3
+    CHILD_PHASE=$(phase_id_from_last)
+    CHILD_RECORD=$(record_of "$CHILD" "$CHILD_PHASE")
+    CHILD_BASE=$(git -C "$CHILD" rev-parse HEAD)
+    printf 'child\n' >"$CHILD/child.sh"
+    git -C "$CHILD" add child.sh
+    python3 "$HELPER" --repo "$CHILD" checkpoint --phase-id "$CHILD_PHASE" \
+        --message "child ended" --path child.sh >"$TMP/child.out" 2>"$TMP/child.err" &
+    CHILD_WRAPPER=$!
+    for _attempt in {1..200}; do [ -s "$CHILD_READY" ] && break; sleep 0.05; done
+    CHILD_PID=$(json_value "$CHILD_RECORD" pending_checkpoint.git_pid)
+    kill -9 "$CHILD_WRAPPER" 2>/dev/null
+    wait "$CHILD_WRAPPER" 2>/dev/null
+    expect_fail "recovery cleared a live child" 5 CHECKPOINT_IN_PROGRESS "$CHILD" recover
+    MSYS_NO_PATHCONV=1 taskkill.exe /F /PID "$CHILD_PID" >/dev/null 2>&1
+    expect_ok "recovery did not see that the recorded child is gone" "$CHILD" recover
+    if [ "$(json_value "$LAST_OUT" checkpoint_reconciliation)" = failed ]; then ok; else
+        bad "recovery of an ended child was not a failed checkpoint"
+    fi
+    : >"$CHILD_RELEASE"
+    sleep 1
+    if [ "$(git -C "$CHILD" rev-parse HEAD)" = "$CHILD_BASE" ]; then ok; else
+        bad "a commit landed after the recorded child was reported dead"
+    fi
 fi
 
 # Rewriting or resetting checkpoint history is unsupported. The phase freezes
@@ -1624,6 +1747,22 @@ else
     bad "restart recovery changed the immutable base or checkpoint candidate"
 fi
 
+if [ "$WINDOWS" = yes ]; then
+    # The peer reviewer is not supported on Windows yet, so the phase closes
+    # there the way it does for a user: with the host's own review.
+    left_out "the peer's part of the public journey, which needs Codex"
+    JOURNEY_REPAIR=$JOURNEY_TWO
+    JOURNEY_THREAD=none
+    JOURNEY_PATCH="$TMP/public.diff"
+    expect_ok "public journey patch export failed" "$JOURNEY" export-patch \
+        --phase-id "$JOURNEY_PHASE" --patch-file "$JOURNEY_PATCH"
+    printf 'Reviewed.\npatch-sha256: %s\n\nCONSENSUS: APPROVED\n' "$(file_sha256 "$JOURNEY_PATCH")" >"$TMP/public.report"
+    expect_ok "public journey fallback approval failed" "$JOURNEY" fallback-approve \
+        --phase-id "$JOURNEY_PHASE" --report "$TMP/public.report"
+    expect_ok "public journey did not close" "$JOURNEY" close --phase-id "$JOURNEY_PHASE"
+    expect_ok "public closure did not assert" "$JOURNEY" assert-closed \
+        --phase-id "$JOURNEY_PHASE" --plan public-journey --shard p5
+else
 JOURNEY_REVIEW="$TMP/public-review"
 mkdir -p "$JOURNEY_REVIEW"
 JOURNEY_PATCH="$JOURNEY_REVIEW/phase.diff"
@@ -1742,6 +1881,8 @@ else
 fi
 expect_ok "retained public closure did not assert" "$JOURNEY" assert-closed \
     --phase-id "$JOURNEY_PHASE" --plan public-journey --shard p5
+
+fi
 
 # A closed phase stays provable after an ordinary commit moves HEAD, and the next
 # phase begins from that commit.
