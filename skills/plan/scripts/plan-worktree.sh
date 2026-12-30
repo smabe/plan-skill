@@ -88,11 +88,21 @@
 #   plan-worktree.root    the worktree goes in <root>/<repo>/<slug>, instead of
 #                         <slug> in a <repo>-worktrees folder beside the main
 #                         checkout. Orca puts its worktrees where Orca is set to.
+#                         On Windows C:/..., C:\... and ~/... are all taken.
+# Orca is not supported on Windows.
 # With no model, effort or permission mode set, the session starts with the
 # user's own defaults.
 
 set -u
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+
+# On Windows this runs in Git Bash. Git and the programs started here use C:/...
+# there, and bash /c/...; every path below has the spelling Git prints.
+# IN_SHELL says where a printed command has to be pasted, and PROMPT is what
+# /plan is written as: Git Bash turns an argument like /plan into a path below its
+# own folder for a program that is not its own, and //plan into /plan.
+WINDOWS=no IN_SHELL= PROMPT=/plan
+case "$OSTYPE" in msys* | cygwin*) WINDOWS=yes IN_SHELL=" in Git Bash" PROMPT=//plan ;; esac
 
 # python <argument>...: Python through the launcher in the auto-review skill,
 # which is installed beside this one. Its path is worked out with what bash has
@@ -145,8 +155,30 @@ fi
 # `git -C "$MAIN"`: run from a removed worktree's directory, Git fails with
 # "Unable to read current working directory".
 MAIN=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
-MAIN=$(cd "$MAIN" 2>/dev/null && pwd -P)
+if [ "$WINDOWS" = no ]; then MAIN=$(cd "$MAIN" 2>/dev/null && pwd -P); fi
 [ -n "${MAIN:-}" ] || finish 1 "failed: cannot find the main checkout"
+
+# same_path <a> <b>: both name one place. On Windows the same folder can be written
+# in another case, with a short name or through a link.
+same_path() {
+    [ "$1" = "$2" ] && return 0
+    [ "$WINDOWS" = yes ] || return 1
+    [ "$1" -ef "$2" ] || [ "${1,,}" = "${2,,}" ]
+}
+
+# listed_path <path>: that worktree's path as `git worktree list` has it. Fails when
+# Git lists none there.
+listed_path() {
+    local line
+    while IFS= read -r line; do
+        case "$line" in
+            "worktree "*) ! same_path "${line#worktree }" "$1" || { printf '%s' "${line#worktree }"; return 0; } ;;
+        esac
+    done <<EOF
+$(git -C "$MAIN" worktree list --porcelain)
+EOF
+    return 1
+}
 
 # q <value>: <value> as one POSIX single-quoted shell word.
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
@@ -180,10 +212,20 @@ PY
 # value wins over the user's global one.
 read_launcher() {
     LAUNCHER=$(git -C "$MAIN" config --get --default claude plan-worktree.launcher 2>/dev/null)
+    [ "$WINDOWS$LAUNCHER" != yesorca ] ||
+        finish 13 "refused: Orca is not supported on Windows; set plan-worktree.launcher to claude or print. Nothing was done"
     case "$LAUNCHER" in
         claude | orca | print) ;;
         *) finish 13 "refused: plan-worktree.launcher must be claude, orca or print, not $LAUNCHER" ;;
     esac
+}
+
+# refuse_orca_record <slug>: finish on Windows when the located worktree of that plan
+# is recorded as Orca's.
+refuse_orca_record() {
+    [ "$WINDOWS$LAUNCHED_BY" = yesorca ] || return 0
+    finish 13 "refused: the record says that Orca started $1, and Orca is not supported on Windows, where claude and print work; nothing was done" \
+        "  path $WT_PATH" "  branch $WT_BRANCH" "  next if no session of it is open, git -C $(q "$MAIN") config --local $(q "plan-worktree.$1.launcher") print"
 }
 
 # session_word <worktree path>: set WORD to how the plan there is doing, LIVE to
@@ -258,7 +300,7 @@ read_sessions() {
         session_word "$WT_PATH" && return 0
     fi
     being_started "$1" ||
-        NEXT="  next look for its session in \`claude agents\` or in the terminal it was opened in; only when there is none, $(by_hand_command "$1")"
+        NEXT="  next look for its session in \`claude agents\` or in the terminal it was opened in; only when there is none,${IN_SHELL:+ run$IN_SHELL:} $(by_hand_command "$1")"
     finish 23 "unknown: $1 at $WT_PATH: $WHY; its session may be running" "  path $WT_PATH" "  branch $WT_BRANCH" "$NEXT"
 }
 
@@ -494,7 +536,7 @@ launch_claude() {
     # PLAN_WORKTREE_TEST_SETTINGS keeps that session off the user's phone.
     said=$(cd "$wt" && claude --bg --name "$slug" ${FLAGS[@]+"${FLAGS[@]}"} \
         ${PLAN_WORKTREE_TEST_SETTINGS:+--settings "$PLAN_WORKTREE_TEST_SETTINGS"} \
-        "${PLAN_WORKTREE_TEST_PROMPT:-/plan $slug}" 2>&1 </dev/null) || code=$?
+        "${PLAN_WORKTREE_TEST_PROMPT:-$PROMPT $slug}" 2>&1 </dev/null) || code=$?
     if [ "$code" -ne 0 ]; then
         case "$said" in
             *[Nn]"ot trusted"*)
@@ -570,6 +612,7 @@ locate() {
     LAUNCHED_BY=$(git -C "$MAIN" config --local --get --default orca "plan-worktree.$1.launcher" 2>/dev/null)
     want=$(git -C "$MAIN" config --local --get "plan-worktree.$1.path" 2>/dev/null)
     [ -n "${want:-}" ] || return 1
+    want=$(listed_path "$want") || return 1
     while IFS= read -r line; do
         case "$line" in
             "worktree "*) cur=${line#worktree } ;;
@@ -589,6 +632,18 @@ EOF
 # a worktree made there. locate compares the recorded path with that list.
 real_path() {
     local have rest=
+    if [ "$WINDOWS" = yes ]; then
+        have=$(/usr/bin/cygpath -m -- "$1")
+        have=${have%/}
+        # A drive's root is C:/, and C: alone the current folder there.
+        while [ -n "$have" ] && [ ! -d "$have/" ]; do
+            rest="/${have##*/}$rest"
+            case "$have" in */*) have=${have%/*} ;; *) have= ;; esac
+        done
+        [ -z "$have" ] || have=$(cd "$have/" && /usr/bin/cygpath -m -l -- "$(pwd -P)")
+        printf '%s' "${have%/}$rest"
+        return
+    fi
     have=$(printf '%s' "$1" | tr -s /)
     have=${have%/}
     while [ -n "$have" ] && [ ! -d "$have" ]; do
@@ -681,7 +736,7 @@ by_hand_command() {
     ! setup_unfinished "$1" || setup=$(setup_by_hand "$1")
     # Orca cannot end a session it did not start, so the record changes with it.
     [ "$LAUNCHED_BY" != orca ] || printf '%s' "git -C $(q "$MAIN") config --local $(q "plan-worktree.$1.launcher") 'print' && "
-    printf '%s' "cd $(q "$WT_PATH") && ${setup}claude$FLAGS_TEXT $(q "/plan $1")"
+    printf '%s' "cd $(q "$WT_PATH") && ${setup}claude$FLAGS_TEXT $(q "$PROMPT $1")"
 }
 
 # need_folder <slug>: finish when the located worktree has no folder. Git lists
@@ -718,7 +773,7 @@ next_step() {
                     NEXT="$(by_hand_command "$1")"
                     # Nothing tells a setup that failed from one still running.
                     ! setup_unfinished "$1" || NEXT="unless plan-worktree.setup still runs in a terminal, $NEXT"
-                    NEXT="  next $NEXT"
+                    NEXT="  next ${IN_SHELL:+run$IN_SHELL: }$NEXT"
                     ;;
                 *) NEXT="  next open the workspace of this plan in Orca first, which may bring its session back; if none returns, run $(resume_command "$1") from the main checkout" ;;
             esac
@@ -756,6 +811,7 @@ cmd_resume() {
     local slug=$1
     locate "$slug" || finish 24 "none: no execution worktree is recorded for $slug"
     need_folder "$slug"
+    refuse_orca_record "$slug"
     local waited=0
     read_sessions "$slug"
     while [ "$WORD" = restarting ] && [ "$waited" -lt 120 ]; do
@@ -782,7 +838,7 @@ cmd_resume() {
     read_flags
     case "$LAUNCHED_BY" in
         print)
-            local when="run this to start one"
+            local when="run this$IN_SHELL to start one"
             # As in next_step: it may have failed or still be running.
             ! setup_unfinished "$slug" || when="unless plan-worktree.setup still runs in a terminal, $when"
             finish 30 "printed: the session of $slug is started by hand; $when (nothing was run):" "  $(by_hand_command "$slug")"
@@ -815,7 +871,7 @@ cmd_resume() {
 # is_worktree <path>: Git lists a worktree at that path, whether or not its folder
 # exists.
 is_worktree() {
-    git -C "$MAIN" worktree list --porcelain | grep -qxF "worktree $1"
+    listed_path "$1" >/dev/null
 }
 
 # print_create <why> <path> <command>: finish a create by giving the command,
@@ -825,7 +881,7 @@ print_create() {
     [ -z "$(ls -A "$2" 2>/dev/null)" ] || finish 13 "refused: $2 already exists; nothing was done"
     ! is_worktree "$2" || finish 13 "refused: Git still lists a worktree at $2; nothing was done" \
         "  next if its folder was deleted, git -C $(q "$MAIN") worktree prune makes Git forget it"
-    finish 30 "printed: $1; run this instead (nothing was run):" "$3"
+    finish 30 "printed: $1; run this$IN_SHELL instead (nothing was run):" "$3"
 }
 
 cmd_create() {
@@ -841,6 +897,10 @@ cmd_create() {
     # --type=path expands a leading ~.
     local root
     root=$(git -C "$MAIN" config --type=path --get plan-worktree.root 2>/dev/null)
+    if [ "$WINDOWS" = yes ]; then
+        root=${root//\\//}
+        case "$root" in [A-Za-z]:/*) root=$(/usr/bin/cygpath -u -- "$root") ;; esac
+    fi
     case "$root" in
         '') path="$(real_path "$MAIN-worktrees")/$slug" ;;
         /*) path="$(real_path "$root")/$(basename "$MAIN")/$slug" ;;
@@ -887,7 +947,7 @@ cmd_create() {
     local by_hand config setup=
     config="git -C $(q "$MAIN") config --local"
     [ -z "$SETUP" ] || setup=$(setup_by_hand "$slug")
-    by_hand="  { ! git -C $(q "$MAIN") show-ref --verify --quiet $(q "refs/heads/plan/$slug") || { echo $(q "branch plan/$slug already exists; nothing was done"); false; }; } && ${SETUP:+$config $(q "plan-worktree.$slug.setup") 'unfinished' && }$config $(q "plan-worktree.$slug.launcher") 'print' && $config $(q "plan-worktree.$slug.branch") $(q "plan/$slug") && $config $(q "plan-worktree.$slug.path") $(q "$path") && git -C $(q "$MAIN") worktree add --no-track -b $(q "plan/$slug") $(q "$path") $(q "$LANDING")$(forget_log "$(cleanup_log "$slug")") && cd $(q "$path") && ${setup}claude$FLAGS_TEXT $(q "/plan $slug")"
+    by_hand="  { ! git -C $(q "$MAIN") show-ref --verify --quiet $(q "refs/heads/plan/$slug") || { echo $(q "branch plan/$slug already exists; nothing was done"); false; }; } && ${SETUP:+$config $(q "plan-worktree.$slug.setup") 'unfinished' && }$config $(q "plan-worktree.$slug.launcher") 'print' && $config $(q "plan-worktree.$slug.branch") $(q "plan/$slug") && $config $(q "plan-worktree.$slug.path") $(q "$path") && git -C $(q "$MAIN") worktree add --no-track -b $(q "plan/$slug") $(q "$path") $(q "$LANDING")$(forget_log "$(cleanup_log "$slug")") && cd $(q "$path") && ${setup}claude$FLAGS_TEXT $(q "$PROMPT $slug")"
     if [ "$LAUNCHER" = print ]; then
         print_create "plan-worktree.launcher is print" "$path" "$by_hand"
     fi
@@ -910,6 +970,7 @@ cmd_create() {
             git -C "$MAIN" branch -q -D "plan/$slug" >/dev/null 2>&1
             finish 1 "failed: Git could not create the worktree $path; nothing was kept:" "$(printf '%s\n' "$said" | sed 's/^/  /')"
         fi
+        path=$(listed_path "$path") || path=$(real_path "$path")
         write_record "$slug" claude "plan/$slug" "$path" >/dev/null 2>&1 ||
             fail_new "the record of $slug could not be written to $MAIN's Git config" "$slug" claude "$path" "plan/$slug"
         run_setup "$slug" "$path" "plan/$slug"
@@ -1092,6 +1153,8 @@ cmd_remove() {
     case "$delay" in '' | *[!0-9]*) finish 13 "refused: --delay takes whole seconds, not $delay" ;; esac
     local given=$wt
     wt=$(cd "$wt" 2>/dev/null && pwd -P) || finish 13 "refused: no such directory: $given"
+    # As Git lists it, when it does.
+    [ "$WINDOWS" = no ] || wt=$(listed_path "$wt") || wt=$(/usr/bin/cygpath -m -- "$given")
     [ "$wt" != "$MAIN" ] || finish 13 "refused: $wt is the main checkout"
     # Claude Code's subagent isolation worktrees belong to their coordinator;
     # /plan never created them.
@@ -1126,7 +1189,7 @@ EOF
     local line key slug=
     while IFS= read -r line; do
         key=${line%% *}
-        if [ "${line#* }" = "$wt" ]; then
+        if same_path "${line#* }" "$wt"; then
             slug=${key#plan-worktree.}
             slug=${slug%.path}
         fi
@@ -1139,6 +1202,7 @@ EOF
     if [ -n "$slug" ]; then
         ! being_started "$slug" || finish 13 "refused: the session of $slug is being started by process $STARTING; nothing was removed" "$NEXT"
         locate "$slug"
+        refuse_orca_record "$slug"
         by=$LAUNCHED_BY
     else
         read_launcher
@@ -1184,7 +1248,7 @@ EOF
 $branches
 EOF
         [ -n "$slug" ] && cmds="$cmds && git -C $(q "$MAIN") config --local --remove-section $(q "plan-worktree.$slug")$(forget_log "$(cleanup_log "$slug")")"
-        finish 30 "printed: $why run these from outside $wt instead (nothing was run):" "$cmds"
+        finish 30 "printed: $why run these$IN_SHELL from outside $wt instead (nothing was run):" "$cmds"
     fi
     # The cleanup runs in a new terminal of the main checkout's workspace:
     # `orca worktree rm` stops every terminal in the removed worktree, so a

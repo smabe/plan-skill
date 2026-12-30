@@ -287,7 +287,8 @@ rebase_if_moved() {
 }
 
 # in_the_way: print each path in the main checkout that the fast-forward
-# would change or lose. Reads with --no-optional-locks so the check itself
+# would change or lose, and on Windows each one that a program holds open: Git
+# could not replace it, and would stop with part of the checkout updated. Reads with --no-optional-locks so the check itself
 # never rewrites the main checkout's index.
 in_the_way() {
     git --no-optional-locks -C "$MAIN" status --porcelain=v1 -z --no-renames \
@@ -312,6 +313,26 @@ for d in sorted(dirty):
     path = d.rstrip("/")
     if path in incoming or path in above or any(a in incoming for a in parents(path)):
         print(d)
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                     ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    for p in sorted(incoming):
+        path = os.path.join(sys.argv[3], p)
+        if not os.path.isfile(path):
+            continue
+        # DELETE and write access, shared with everyone, for a file that exists.
+        # This changes nothing. An open file refuses the first when it cannot be
+        # replaced, and a running program only the second.
+        handle = kernel32.CreateFileW(path, 0x10002, 7, None, 3, 0, None)
+        if handle != wintypes.HANDLE(-1).value:
+            kernel32.CloseHandle(handle)
+        elif ctypes.get_last_error() == 32:  # ERROR_SHARING_VIOLATION
+            print(p + " (open in another program)")
 PY
 }
 

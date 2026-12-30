@@ -23,6 +23,9 @@ if [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
 fi
 TMP=$(cd "$TMP" && pwd -P)
 
+WINDOWS=no
+case "$OSTYPE" in msys* | cygwin*) WINDOWS=yes ;; esac
+
 pass=0
 fail=0
 ok() { pass=$((pass + 1)); }
@@ -438,7 +441,12 @@ no_python_row() {
     local tool before
     mkdir "$D/bin"
     for tool in bash cat git mkdir mktemp mv ps rm sed sleep wc; do
-        ln -s "$(command -v "$tool")" "$D/bin/$tool"
+        # A copy of a program does not run on Windows without its libraries.
+        if [ "$WINDOWS" = yes ]; then
+            printf '#!%s\nexec "%s" "$@"\n' "$BASH" "$(command -v "$tool")" >"$D/bin/$tool"
+        else
+            ln -s "$(command -v "$tool")" "$D/bin/$tool"
+        fi
     done
     [ "$1" = stand-in ] && printf '#!/bin/sh\nexit 1\n' >"$D/bin/python3" && chmod +x "$D/bin/python3"
     before=$(snap_both)
@@ -566,7 +574,7 @@ EOF
 # ignored-path rows are ones a fast-forward silently overwrites or deletes.
 blocked_row() {
     local row=$1 phrase=$2
-    fixture "blocked-$row"
+    fixture "blocked-${row//[:\/]/-}" # a colon cannot be in a name on Windows
     case "$row" in
         local_change)
             commit_in "$W" a.txt session
@@ -695,6 +703,56 @@ case_refused() {
     refused_row nothing "nothing to land"
     refused_row main_merge "merge in progress"
     refused_row main_rebase "rebase in progress"
+}
+
+# Windows does not replace a file that a program has open. The landing says so and
+# leaves the main checkout as it was.
+case_open_file() {
+    if [ "$WINDOWS" = no ]; then return; fi
+    fixture open-file
+    printf 'new\n' >"$W/a-first.txt"
+    commit_in "$W" f1.txt changed
+    git -C "$W" add a-first.txt && git -C "$W" commit -qm second
+    python3 -c 'import sys, time
+with open(sys.argv[1]):
+    open(sys.argv[2], "w").close()
+    time.sleep(60)' "$M/f1.txt" "$D/held" &
+    local holder=$! before
+    HOLDERS="$HOLDERS $holder"
+    for _ in {1..100}; do [ -e "$D/held" ] && break; sleep 0.1; done
+    before=$(snap_both)
+    run_land
+    want_rc 12 "[open file]"
+    want_out "  f1.txt (open in another program)" "[open file] output"
+    want_unchanged "$before"
+    kill -9 "$holder" 2>/dev/null
+    wait "$holder" 2>/dev/null
+    run_land
+    want_rc 0 "[open file, closed again]"
+}
+
+# A running program cannot be replaced either.
+case_running_program() {
+    if [ "$WINDOWS" = no ]; then return; fi
+    fixture running
+    cp "$(cygpath -S)/ping.exe" "$W/z.exe"
+    git -C "$W" add z.exe && git -C "$W" commit -qm program
+    run_land
+    want_rc 0 "[setup]"
+    printf 'more' >>"$W/z.exe"
+    commit_in "$W" a.txt changed
+    git -C "$W" commit -qam 'new program'
+    "$M/z.exe" -n 60 127.0.0.1 >/dev/null &
+    local program=$! before
+    HOLDERS="$HOLDERS $program"
+    sleep 1
+    before=$(snap_both)
+    run_land
+    want_rc 12 "[running]"
+    want_out "  z.exe (open in another program)" "[running]"
+    want_unchanged "$before"
+    kill -9 "$program" 2>/dev/null
+    wait "$program" 2>/dev/null
 }
 
 # ── Runner ──────────────────────────────────────────────────────────────────

@@ -5,10 +5,10 @@ running session: settings, find, the printed commands, and what create and
 remove check and make.
 
 ## Current state
-Current: not started
-Next: wait for P2
-Blockers: P2
-Validation: none yet
+Current: done
+Next: P7
+Blockers: none
+Validation: land and worktree suites pass in both checks
 
 ## Locked decisions
 - Inside `plan-worktree.sh` a path has one spelling, the one Git prints. On Windows that is `C:/…`; elsewhere nothing changes. The recorded path keeps that spelling, so `find` matches Git's list.
@@ -32,6 +32,8 @@ Validation: none yet
 - `pwd -P` gives `/c/…` and Git's list `C:/…`, so today `remove` would refuse every worktree and `create` would not notice an existing one.
 - The lock in `land.sh` stores and tests process numbers of the same bash world, which is consistent on Windows.
 - Git Bash turns `/plan demo` into a path under its own folder when it starts a native program; `//plan demo` was converted back correctly by the same function in a test outside Windows. `MSYS_NO_PATHCONV` is not used around a session, which could inherit it and then lose the conversions the helpers need.
+- Git replaces files one by one, so a file held open, or a running program, stopped a landing halfway. `land.sh` now asks Windows about each incoming file first and names the one in use.
+- The worktree suite was adapted for P6 and P7 together and is committed with P7.
 
 ## Failure modes to anticipate
 - A drive root: `real_path` climbs until a folder exists and must stop at `C:/`.
