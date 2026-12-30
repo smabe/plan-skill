@@ -32,6 +32,16 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 # needs no validation.
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 
+# python <argument>...: Python through the launcher in the auto-review skill,
+# which is installed beside this one. Its path is worked out before any `cd`,
+# with what bash has built in, and through the link an installed skill can be.
+PYTHON_SH=${BASH_SOURCE[0]}
+# Windows' own spelling; elsewhere a backslash is part of a name.
+case "$OSTYPE" in msys* | cygwin*) PYTHON_SH=${PYTHON_SH//\\//} ;; esac
+case "$PYTHON_SH" in */*) PYTHON_SH=${PYTHON_SH%/*} ;; *) PYTHON_SH=. ;; esac
+PYTHON_SH=$(CDPATH= cd -- "$PYTHON_SH" && pwd -P)/../../auto-review/scripts/python.sh
+python() { "$BASH" "$PYTHON_SH" "$@"; }
+
 say() { printf '%s\n' "$@"; }
 # Every deliberate exit goes through finish, which records that it did. Any
 # other exit (an unbound variable under set -u, a killed command) is turned
@@ -111,7 +121,7 @@ esac
 # in_the_way needs Python. Checked here, because a landing that found out later
 # would already have rebased the session branch. Running it, not only looking it
 # up, also catches the stand-in macOS has before its developer tools exist.
-python3 -I -c 'import sys' >/dev/null 2>&1 ||
+python -I -c 'import sys' >/dev/null 2>&1 ||
     finish 1 "failed: python3 is not on PATH or does not run; nothing was changed"
 # About a minute in production; the test suite shortens it.
 WAIT=${LAND_WAIT_SECONDS:-60}
@@ -283,8 +293,9 @@ in_the_way() {
     git --no-optional-locks -C "$MAIN" status --porcelain=v1 -z --no-renames \
         --untracked-files=all --ignored=matching >"$TMPD/dirty" || return 1
     git diff --name-only --no-renames -z "$MAIN_TIP" "$TIP" >"$TMPD/incoming" || return 1
-    python3 -I - "$TMPD/dirty" "$TMPD/incoming" <<'PY'
-import sys
+    python -I - "$TMPD/dirty" "$TMPD/incoming" "$MAIN" <<'PY'
+import os, sys
+sys.stdout.reconfigure(newline="\n")
 dirty = [e[3:] for e in open(sys.argv[1], "rb").read().decode("utf-8", "surrogateescape").split("\0") if e]
 incoming = set(p for p in open(sys.argv[2], "rb").read().decode("utf-8", "surrogateescape").split("\0") if p)
 def parents(p):

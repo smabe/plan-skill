@@ -9,7 +9,6 @@ import copy
 import dataclasses
 import datetime as dt
 import errno
-import fcntl
 import hashlib
 import json
 import os
@@ -20,6 +19,11 @@ import sys
 import tempfile
 from typing import Any, Callable, Iterator, Mapping
 import uuid
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 
 SCHEMA_VERSION = 1
@@ -951,6 +955,12 @@ class PhaseStore:
     def lock(
         self, operation: str, *, shared: bool = False
     ) -> Iterator[dict[str, Any] | None]:
+        if fcntl is None:
+            raise PhaseFailure(
+                "LOCK_UNSUPPORTED",
+                "this system has no file lock that phase operations can use",
+                EXIT_REFUSED,
+            )
         if shared and not self.lock_path.exists():
             raise PhaseFailure(
                 "INCOMPLETE_STATE",

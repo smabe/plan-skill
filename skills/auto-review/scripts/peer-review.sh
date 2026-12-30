@@ -463,7 +463,7 @@ if [[ -n $phase_id && $command_name == verify ]]; then
   command -v jq >/dev/null 2>&1 || fail 'jq is required to verify phase review evidence'
   [[ $thread =~ $uuid_pattern ]] || fail "verify requires the reviewer thread UUID"
   [[ -r $phase_helper ]] || fail "phase review helper is unavailable: $phase_helper"
-  phase_verify=$(python3 "$phase_helper" --repo "$project_root" review-verify \
+  phase_verify=$("$BASH" "$script_dir/python.sh" "$phase_helper" --repo "$project_root" review-verify \
     --phase-id "$phase_id" --thread "$thread" --reviewer "$reviewer") || \
     fail "phase receipt verification failed"
   printf 'Verified phase %s at HEAD %s without writing the ordinary review marker.\n' "$phase_id" "$head_oid"
@@ -598,7 +598,7 @@ printf 'auto-review peer: host selected %s (%s) as the reviewer\n' "$reviewer" "
 
 if [[ -n $phase_id ]]; then
   [[ -r $phase_helper ]] || fail "phase review helper is unavailable: $phase_helper"
-  phase_start_json=$(python3 "$phase_helper" --repo "$project_root" review-start \
+  phase_start_json=$("$BASH" "$script_dir/python.sh" "$phase_helper" --repo "$project_root" review-start \
     --phase-id "$phase_id" --reviewer "$reviewer" --patch-file "$diff_file") || \
     fail "phase review attempt could not start"
   phase_attempt_id=$(jq -r '.attempt.attempt_id' <<<"$phase_start_json")
@@ -788,7 +788,7 @@ if [[ -n $phase_id && $(hash_file "$diff_file") != "$diff_sha256" ]]; then
 fi
 write_round_receipt
 if [[ -n $phase_id ]]; then
-  python3 "$phase_helper" --repo "$project_root" review-complete \
+  "$BASH" "$script_dir/python.sh" "$phase_helper" --repo "$project_root" review-complete \
     --phase-id "$phase_id" --attempt-id "$phase_attempt_id" \
     --receipt "$receipt_file" --output "$output" --patch-file "$diff_file" >/dev/null || \
     fail "phase review result lost ownership or failed exact receipt validation"

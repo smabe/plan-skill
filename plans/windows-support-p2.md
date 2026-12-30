@@ -4,10 +4,10 @@ Phase p2 delivers an installer that works in Git Bash, and helpers that start
 there under whichever name Python has.
 
 ## Current state
-Current: not started
-Next: wait for P1
-Blockers: P1
-Validation: none yet
+Current: done
+Next: P3
+Blockers: none
+Validation: review: 3 findings, all repaired; suites pass in both checks
 
 ## Locked decisions
 - Git for Windows' bash is the shell on Windows. The skills say that their commands run with the Bash tool, because Claude Code can treat PowerShell as the primary shell there. Observed to be followed in one desktop session.

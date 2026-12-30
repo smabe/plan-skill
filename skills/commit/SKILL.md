@@ -10,6 +10,9 @@ it. Write the path into the command and stay in the repository; do not `cd` into
 the skill folder. An installed skill is often a link, and a shell `cd` through
 `..` can end in a different folder from the one the command itself would reach.
 
+On Windows, run every command here with the Bash tool, which is Git for Windows'
+bash there. They are written for bash and do not work in PowerShell.
+
 ## Select the commit route
 
 Use the ordinary workflow below unless an approved plan phase explicitly opts
@@ -37,7 +40,7 @@ instead of the ordinary general-review and commit steps 4–7:
 3. Let the helper create the commit; do not call `git commit` directly:
 
    ```bash
-   python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> checkpoint \
+   bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> checkpoint \
      --phase-id <phase-id> --message "<bounded checkpoint intent>" \
      --path <repo-relative-path> [--path <another-path> ...]
    ```
@@ -70,7 +73,7 @@ changed path (staged, unstaged, or untracked) by this Claude session's recorded
 edit-tool writes:
 
 ```bash
-python3 "<skill-dir>/scripts/session-files.py" --repo <repo> -z
+bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/scripts/session-files.py" --repo <repo> -z
 ```
 
 Each NUL-terminated record is `<class>\t<path>`:
@@ -256,7 +259,7 @@ confirm that no partial or unrelated hunk slipped in.
 ### 7. Recheck ownership, commit, and report
 
 Immediately before committing, rerun the helper with `-z`
-(`python3 "<skill-dir>/scripts/session-files.py" --repo <repo> -z`) and take the
+(`bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/scripts/session-files.py" --repo <repo> -z`) and take the
 report's mixed and left-alone lines from this run, not the first one. An
 operator save between the first classification and `git add` shows here as
 `mixed`; one after staging was caught by step 6. Recompute the whole scope rule,

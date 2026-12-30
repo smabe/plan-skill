@@ -8,7 +8,7 @@ findings, validates, and commits; a fresh worker implements each phase.
 1. Inspect actual Git before trusting plan status: current branch and HEAD,
    status including nonignored untracked files, recent commits, and staged and
    unstaged diffs. Run
-   `python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> status`;
+   `bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> status`;
    if it reports an open phase, follow "Recover an open
    phase" in [CHECKPOINTS.md](CHECKPOINTS.md) and treat its record as lifecycle
    evidence over plan prose. For any phase ID the plan retains, query
@@ -58,7 +58,9 @@ findings, validates, and commits; a fresh worker implements each phase.
    (`branch`), and `none` means that no recorded execution worktree exists.
    Any other outcome (`failed`, or `not-opted-in` after the configuration
    changed) is a stop: report its line, because without a verdict this
-   session cannot tell whether an execution exists elsewhere. Then:
+   session cannot tell whether an execution exists elsewhere. To tell whether a
+   recorded path is this worktree, compare it with `git rev-parse --show-toplevel`,
+   not with `pwd`, which spells paths differently on Windows. Then:
 
    - Inside the plan's own execution worktree (the `found` path is this
      worktree), the request proceeds as the rest of this file describes, and
@@ -294,7 +296,7 @@ in both modes; a worker never stages or commits.
    from the worker's ordered transcript rather than from its report. The
    transcript is the only artifact here the worker does not author; its report
    of a red is an attestation. Run
-   `python3 "<skill-dir>/scripts/transcript-order.py" <transcript>` and READ the
+   `bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/scripts/transcript-order.py" <transcript>` and READ the
    output — do not read or tail the transcript itself, which will overflow
    context. The script prints each tool call in order with its input verbatim
    and makes no judgement about what any command did; that judgement is yours.

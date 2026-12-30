@@ -123,6 +123,9 @@ valid_single "$SHA_USAGE" > "$TMP/r_usage/plans/good.md"
 
 expect_rc 0 "a structurally valid single-phase plan exits 0" r_usage good
 expect_says 'ok — single-phase' "the valid run says what it validated" r_usage good
+# A checkout on Windows can hold the plan with CRLF line endings.
+valid_single "$SHA_USAGE" | sed "s/\$/$(printf '\r')/" > "$TMP/r_usage/plans/crlf.md"
+expect_rc 0 "a valid plan with CRLF line endings exits 0" r_usage crlf
 expect_rc 2 "an unknown option is a usage failure" r_usage good --nope
 expect_rc 2 "--repo with no value is a usage failure" r_usage good --repo
 expect_rc 2 "two plan arguments are a usage failure" r_usage good extra
@@ -612,7 +615,7 @@ shard p2 other.txt > "$TMP/r_members/plans/archive/recovery.md"
 expect_rc 2 "archive shard lookup finds its actual owner" r_members "$TMP/r_members/plans/archive/recovery.md"
 
 # ------------------------------------------- the suite must not silently shrink
-EXPECTED=116
+EXPECTED=117
 if [ "$((pass + fail))" -ne "$EXPECTED" ]; then
     bad "suite size: ran $((pass + fail)) assertions, expected $EXPECTED — assertions were added or silently skipped"
 fi

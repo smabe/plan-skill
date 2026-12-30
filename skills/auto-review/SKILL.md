@@ -37,6 +37,9 @@ shell `cd` through `..` can end in a different folder from the one the command
 itself would reach. Write it into an agent's prompt too, because the agent
 cannot tell where this skill is installed.
 
+On Windows, run every command here with the Bash tool, which is Git for Windows'
+bash there. They are written for bash and do not work in PowerShell.
+
 **Relationship to the bundled `/code-review`.**
 anthropics/claude-code#79023 (the bug; CLOSED as fixed) was fixed: since 2.1.223 the server-side setting
 that blocked model invocation of `code-review` is lifted for Claude.ai and
@@ -232,7 +235,7 @@ snapshot, then close through the helper:
 ```bash
 "<skill-dir>/scripts/peer-review.sh" verify \
   --phase-id <phase-id> --thread "$review_thread" --repo <repo>
-python3 "<skill-dir>/scripts/phase-review.py" --repo <repo> close --phase-id <phase-id>
+bash "<skill-dir>/scripts/python.sh" "<skill-dir>/scripts/phase-review.py" --repo <repo> close --phase-id <phase-id>
 ```
 
 Phase mode never runs `stamp`: its receipt belongs to the phase record and does
@@ -258,7 +261,7 @@ do not wait for it. Review the phase with the host-native fallback instead:
    closure binds, and the agents must read those bytes rather than a rendering.
 
    ```bash
-   python3 "<skill-dir>/scripts/phase-review.py" --repo <repo> export-patch \
+   bash "<skill-dir>/scripts/python.sh" "<skill-dir>/scripts/phase-review.py" --repo <repo> export-patch \
      --phase-id <phase-id> --patch-file "$review_dir/phase.diff"
    ```
 
@@ -272,9 +275,9 @@ do not wait for it. Review the phase with the host-native fallback instead:
    close:
 
 ```bash
-python3 "<skill-dir>/scripts/phase-review.py" --repo <repo> fallback-approve \
+bash "<skill-dir>/scripts/python.sh" "<skill-dir>/scripts/phase-review.py" --repo <repo> fallback-approve \
   --phase-id <phase-id> --report "$review_dir/fallback-report.md"
-python3 "<skill-dir>/scripts/phase-review.py" --repo <repo> close --phase-id <phase-id>
+bash "<skill-dir>/scripts/python.sh" "<skill-dir>/scripts/phase-review.py" --repo <repo> close --phase-id <phase-id>
 ```
 
 `fallback-approve` refuses a report whose `patch-sha256` is not the current
@@ -324,7 +327,7 @@ receipt verification, and closure. Its fallback runs the angles and verify pass
 of the Fallback section below, over the exported patch file instead of a diff
 command, and closes only through the fallback steps above. If the candidate tree equals the
 immutable base, do not fabricate a review; use the helper's explicit
-`python3 "<skill-dir>/scripts/phase-review.py" --repo <repo> no-net-change --phase-id
+`bash "<skill-dir>/scripts/python.sh" "<skill-dir>/scripts/phase-review.py" --repo <repo> no-net-change --phase-id
 <phase-id>` result and then the full `close` command above.
 Persist the returned thread ID. After context or host loss, inspect phase status
 for the recorded reviewer and pass the matching `--reviewer codex|claude` when
@@ -415,7 +418,7 @@ scope never shows an untracked file, because `git diff` is tracked-only. A
 brand-new source, configuration, archive, data, or agent-instruction file the
 session created would go unreviewed while `verify` passes and a later `stamp`
 writes the marker. Take those paths from
-`python3 "<skill-dir>/../commit/scripts/session-files.py" --repo <repo> -z`: the `mine` and
+`bash "<skill-dir>/scripts/python.sh" "<skill-dir>/../commit/scripts/session-files.py" --repo <repo> -z`: the `mine` and
 `mixed` paths that `git ls-files --others --exclude-standard` lists and that
 are gate-relevant (everything except ordinary prose, images, media, and fonts,
 plus markdown the agent harness obeys). When the helper exits 3, take them from

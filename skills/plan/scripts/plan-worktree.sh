@@ -94,6 +94,22 @@
 set -u
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 
+# python <argument>...: Python through the launcher in the auto-review skill,
+# which is installed beside this one. Its path is worked out with what bash has
+# built in, and through the link an installed skill can be. The scheduled
+# cleanup runs from a copy of this script that has no place of its own, so it is
+# given the path.
+PYTHON_SH=${PLAN_WORKTREE_PYTHON_SH:-}
+if [ -z "$PYTHON_SH" ]; then
+    PYTHON_SH=${BASH_SOURCE[0]}
+    # Windows' own spelling; elsewhere a backslash is part of a name.
+    case "$OSTYPE" in msys* | cygwin*) PYTHON_SH=${PYTHON_SH//\\//} ;; esac
+    case "$PYTHON_SH" in */*) PYTHON_SH=${PYTHON_SH%/*} ;; *) PYTHON_SH=. ;; esac
+    PYTHON_SH=$(CDPATH= cd -- "$PYTHON_SH" && pwd -P)/../../auto-review/scripts/python.sh
+fi
+unset PLAN_WORKTREE_PYTHON_SH
+python() { "$BASH" "$PYTHON_SH" "$@"; }
+
 say() { printf '%s\n' "$@"; }
 # Every deliberate exit goes through finish. Any other exit (an unbound
 # variable under set -u, a killed command) becomes "failed", so a caller never
@@ -145,7 +161,7 @@ resume_command() {
 # true/false as "true"/"false"), or nothing when it is absent or the input is
 # not JSON. Orca's --json output is one object.
 jget() {
-    python3 -I - "$1" "$2" <<'PY' 2>/dev/null
+    python -I - "$1" "$2" <<'PY' 2>/dev/null
 import json, sys
 try:
     v = json.loads(sys.argv[1])
@@ -274,7 +290,7 @@ read_flags() {
 # need_python <whose>: finish when Python cannot run. Without it every answer of
 # Orca or Claude Code reads as empty, which would send the user looking at them.
 need_python() {
-    python3 -I -c 'import json' >/dev/null 2>&1 ||
+    python -I -c 'import json' >/dev/null 2>&1 ||
         finish 1 "failed: python3 is not on PATH or does not run, and $1 answers cannot be read without it; nothing was done"
 }
 
@@ -297,7 +313,7 @@ claude_usable() {
 claude_rows() {
     local list
     list=$(claude agents --json --all </dev/null 2>/dev/null) || return 1
-    printf '%s' "$list" | python3 -I -c '
+    printf '%s' "$list" | python -I -c '
 import json, os, sys
 want = os.path.realpath(sys.argv[1])
 rows = json.load(sys.stdin)
@@ -373,7 +389,7 @@ claim() {
 # any when Python cannot run (an exit status above 1) to tell.
 being_started() {
     STARTING=$(git -C "$MAIN" config --local --get "plan-worktree.$1.starting" 2>/dev/null) || return 1
-    python3 -I -c '
+    python -I -c '
 import os, sys
 try:
     os.kill(int(sys.argv[1]), 0)
@@ -975,7 +991,7 @@ schedule_cleanup() {
     # The first line says when, for a cleanup that is cut short.
     if ! { mark_removing "$1" $(($3 + 300)) && mkdir -p "${log%/*}" &&
         say "scheduled $(date '+%Y-%m-%d %H:%M') for $3 seconds later" >"$log" &&
-        python3 -I - "$log" "$MAIN" bash -c "$(cat "$0")" plan-worktree.sh cleanup "$1" "$2" "$3" ${named[@]+"${named[@]}"}; } 2>/dev/null <<'PY'
+        PLAN_WORKTREE_PYTHON_SH=$PYTHON_SH python -I - "$log" "$MAIN" bash -c "$(cat "$0")" plan-worktree.sh cleanup "$1" "$2" "$3" ${named[@]+"${named[@]}"}; } 2>/dev/null <<'PY'
 import subprocess, sys
 with open(sys.argv[1], "a") as log:
     subprocess.Popen(sys.argv[3:], cwd=sys.argv[2], stdin=subprocess.DEVNULL,

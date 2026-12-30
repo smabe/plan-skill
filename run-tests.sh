@@ -26,10 +26,18 @@ suites=(
     skills/plan/scripts/fixtures/run.sh
 )
 
+# Python on Windows takes the home folder from USERPROFILE.
+windows=no
+case "$OSTYPE" in msys* | cygwin*) windows=yes ;; esac
+
 pids=()
 for i in "${!suites[@]}"; do
     mkdir "$LOGS/home-$i" || exit 1
-    HOME="$LOGS/home-$i" bash "${suites[$i]}" >"$LOGS/$i" 2>&1 &
+    (
+        export HOME="$LOGS/home-$i"
+        [ "$windows" = no ] || USERPROFILE=$(cygpath -w "$HOME")
+        exec bash "${suites[$i]}"
+    ) >"$LOGS/$i" 2>&1 &
     pids+=($!)
 done
 

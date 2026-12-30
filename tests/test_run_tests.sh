@@ -38,7 +38,7 @@ check "a run whose suites all pass exits 0" [ "$RC" -eq 0 ]
 # A suite must not pass because the skills happen to be installed for the person
 # running it, so the caller's HOME never reaches a suite.
 mkdir -p "$TMP/caller/.claude/skills"
-printf '[ -d "$HOME" ] && [ -z "$(ls -A "$HOME")" ]\n' >"$TMP/tests/test_home.sh"
+printf '[ -d "$HOME" ] && [ -z "$(ls -A "$HOME")" ] && { ! command -v cygpath >/dev/null || [ "$(cygpath -u "$USERPROFILE")" -ef "$HOME" ]; }\n' >"$TMP/tests/test_home.sh"
 OUT=$(HOME="$TMP/caller" bash "$TMP/run-tests.sh" 2>&1)
 RC=$?
 check "suites run with an empty HOME" [ "$RC" -eq 0 ]

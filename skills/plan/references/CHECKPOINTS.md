@@ -9,12 +9,12 @@ worker remains non-committing.
 
 ## Recover an open phase
 
-Run `python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> status` first. Treat its phase
+Run `bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> status` first. Treat its phase
 ID, immutable base, expected HEAD, pending intent, and latest attempt as
 lifecycle evidence; plan prose is a later summary. Once a retained phase ID is
 known, query it with `status --phase-id <phase-id>` before trusting a prose
 closure. `status` may already reconcile exact landed/failed evidence. If pending
-intent remains, run `python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> recover`.
+intent remains, run `bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> recover`.
 Inspect the record and actual commit, tree, index, worktree, and owning process
 before acting on either result. `recover` may reconcile exact evidence or
 restore a missing active pointer. If either operation reports an ambiguous/live
@@ -25,7 +25,7 @@ explicit disposition shown by the record, using full actual object IDs and its
 recorded owner PID:
 
 ```bash
-python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> reconcile \
+bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> reconcile \
   --phase-id <phase-id> --token <pending-token> \
   --disposition <landed|failed> --head <actual-head> --tree <actual-tree> \
   --process-pid <recorded-owner-pid>
@@ -53,7 +53,7 @@ step. Then capture the returned phase ID and immutable base in the active
 shard before implementation or worker dispatch:
 
 ```bash
-python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> begin \
+bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> begin \
   --plan <stable-plan-id> --shard <stable-shard-id>
 ```
 
@@ -91,7 +91,7 @@ without an extra implementation commit:
 ```bash
 "<skill-dir>/../auto-review/scripts/peer-review.sh" verify \
   --phase-id <phase-id> --thread <thread-id> --repo <repo>
-python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> close --phase-id <phase-id>
+bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> close --phase-id <phase-id>
 ```
 
 After a host/session change, read the latest reviewer from phase `status` and
@@ -108,7 +108,7 @@ phase's policy, verify the retained identity and closure even if later
 ordinary bookkeeping moved HEAD:
 
 ```bash
-python3 "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> assert-closed \
+bash "<skill-dir>/../auto-review/scripts/python.sh" "<skill-dir>/../auto-review/scripts/phase-review.py" --repo <repo> assert-closed \
   --phase-id <phase-id> --plan <stable-plan-id> --shard <stable-shard-id>
 ```
 

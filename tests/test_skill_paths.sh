@@ -26,12 +26,23 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export PYTHONDONTWRITEBYTECODE=1
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_COMMON_DIR CLAUDE_CODE_SESSION_ID
 
+# On Windows a link is a junction, because `ln -s` would copy there, and Python
+# has to start Git for Windows' bash by its full path: `bash` alone can be WSL's.
+BASH_PROGRAM=$BASH
+link() { ln -s "$1" "$2"; }
+case "$OSTYPE" in
+    msys* | cygwin*)
+        BASH_PROGRAM=$(cygpath -w "$BASH")
+        link() { MSYS_NO_PATHCONV=1 cmd.exe /d /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null; }
+        ;;
+esac
+
 for mode in "linked skills" "copied skills"; do
     mkdir -p "$TMP/$mode/skills"
     for skill in "$ROOT"/skills/*/; do
         skill=${skill%/}
         if [ "$mode" = "linked skills" ]; then
-            ln -s "$skill" "$TMP/$mode/skills/${skill##*/}"
+            link "$skill" "$TMP/$mode/skills/${skill##*/}"
         else
             cp -R "$skill" "$TMP/$mode/skills/${skill##*/}"
         fi
@@ -46,7 +57,7 @@ git -C "$UNRELATED" -c user.name=t -c user.email=t@example.invalid \
 printf '%s\n' '{"type":"assistant","timestamp":"2026-01-01T10:00:01.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"a","name":"Write","input":{"file_path":"/repo/a.py"}}]}}' \
     >"$TMP/transcript.jsonl"
 
-python3 - "$ROOT" "$TMP" <<'PY'
+python3 -X utf8 - "$ROOT" "$TMP" "$BASH_PROGRAM" <<'PY'
 import os
 from pathlib import Path
 import re
@@ -54,7 +65,7 @@ import shlex
 import subprocess
 import sys
 
-root, tmp = Path(sys.argv[1]), Path(sys.argv[2])
+root, tmp, bash = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
 unrelated = tmp / "unrelated"
 uuid = "11111111-2222-4333-8444-555555555555"
 
@@ -75,7 +86,7 @@ PROBES = {
 
 shipped = {p.name for p in root.glob("skills/*/scripts/*") if p.suffix in (".sh", ".py")}
 command = re.compile(
-    r"""(?:\b(bash|python3)[ \t]+|^[ \t]*)("?)([^\s`"]*/)([A-Za-z0-9_-]+\.(?:sh|py))\2(?=[\s`]|$)""",
+    r"""(?:\b(bash[ \t]+"[^\s`"]*/python\.sh"|bash|python3)[ \t]+|^[ \t]*)("?)([^\s`"]*/)([A-Za-z0-9_-]+\.(?:sh|py))\2(?=[\s`]|$)""",
     re.MULTILINE,
 )
 passed, failed = 0, 0
@@ -97,25 +108,34 @@ for doc in sorted(root.glob("skills/*/SKILL.md")) + sorted(root.glob("skills/*/r
     for match in command.finditer(text):
         interpreter, quote, folder, helper = match.groups()
         if helper in shipped:
+            where = f"{doc.relative_to(root)}:{text.count(chr(10), 0, match.start(4)) + 1}"
+            # A bare `python3` can be a placeholder on Windows.
+            launched = (interpreter or "").endswith('python.sh"')
+            check(f"{where} {helper} runs through the launcher exactly when it is Python",
+                  launched == helper.endswith(".py"), interpreter or "")
             line = text.count("\n", 0, match.start(4)) + 1
             documented.setdefault(
                 (skill, interpreter or "", quote + folder + helper + quote),
                 f"{doc.relative_to(root)}:{line}")
 
-# selftest.sh is a suite, not a helper a session runs.
+# selftest.sh is a suite, not a helper a session runs, and python.sh is only ever
+# the start of another helper's command.
+shipped -= {"selftest.sh", "python.sh"}
 check("every shipped helper is documented as a command",
-      shipped - {"selftest.sh"} == {Path(c[2].strip('"')).name for c in documented},
-      str(sorted((shipped - {"selftest.sh"}) ^ {Path(c[2].strip('"')).name for c in documented})))
+      shipped == {Path(c[2].strip('"')).name for c in documented},
+      str(sorted(shipped ^ {Path(c[2].strip('"')).name for c in documented})))
 
 for mode in ("linked skills", "copied skills"):
     for (skill, interpreter, word), where in sorted(documented.items()):
         installed = word.replace("<skill-dir>", str(tmp / mode / "skills" / skill))
         arguments, status, needle = PROBES[Path(word.strip('"')).name]
-        line = f"{interpreter} {installed} {shlex.join(arguments)}"
+        launcher = interpreter.replace("<skill-dir>", str(tmp / mode / "skills" / skill))
+        line = f"{launcher} {installed} {shlex.join(arguments)}"
         name = f"[{mode}] {where} {word}"
         try:
             run = subprocess.run(
-                ["bash", "-c", line], cwd=unrelated, env={**os.environ, "HOME": str(tmp / "home")},
+                [bash, "-c", line], cwd=unrelated,
+                env={**os.environ, "HOME": str(tmp / "home"), "USERPROFILE": str(tmp / "home")},
                 capture_output=True, text=True, timeout=60)
         except OSError as error:
             check(name, False, str(error))

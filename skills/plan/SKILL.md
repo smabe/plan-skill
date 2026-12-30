@@ -44,6 +44,9 @@ repository; do not `cd` into the skill folder. An installed skill is often a
 link, and a shell `cd` through `..` can end in a different folder from the one
 the command itself would reach.
 
+On Windows, run every command here and in the references with the Bash tool, which is Git for Windows'
+bash there. They are written for bash and do not work in PowerShell.
+
 Exactly one phase uses `plans/<slug>.md`. Multiple phases use that master plus
 one shard per phase, all drafted together. Use
 [PLAN_TEMPLATES.md](references/PLAN_TEMPLATES.md) when drafting or materially

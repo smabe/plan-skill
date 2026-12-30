@@ -270,7 +270,9 @@ plan's one execution and a create would only report `exists`.
 Approval inside another plan's execution worktree does none of the steps
 below. That worktree is the one whose path a `plan-worktree.<other-slug>.path`
 record names (`git config --local --get-regexp '^plan-worktree\..*\.path$'`,
-the record `find` reads). Record the approval in the master and stop: commit,
+the record `find` reads; compare it with
+`git rev-parse --show-toplevel`, not with `pwd`, which spells paths differently on
+Windows). Record the approval in the master and stop: commit,
 land, create and remove nothing. Landing from there would land the whole
 branch, so the other plan's unshipped phase commits would reach main before
 that plan ships. The approval question therefore does not offer a launch
@@ -329,7 +331,7 @@ ship would refuse to remove it.
    - `printed`: give the reason and show the printed commands; run none of them.
    - `failed`, `refused`, `exists` or `blocked`: report the line and its
      detail lines, because a `next` line is what the operator has to do. A `failed` that names `python3` means Python is missing, not
-     that Orca or Claude Code is. One that says Claude Code does not trust the
+     that Orca or Claude Code is; on Windows `python` and `py` do as well. One that says Claude Code does not trust the
      repository needs the operator to run `claude` once in the main checkout and
      accept the trust prompt; after that, `/plan <slug>` there tries again. One that
      names `plan-worktree.setup` kept the worktree and its record: give the output

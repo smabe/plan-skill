@@ -6,7 +6,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-python3 - \
+python3 -X utf8 - \
     "$ROOT/skills/commit/SKILL.md" \
     "$ROOT/skills/auto-review/SKILL.md" \
     "$ROOT/skills/plan/references/EXECUTION.md" \
@@ -181,8 +181,11 @@ def helper_commands(text: str, invocation: str) -> list[str]:
     return commands
 
 # phase-review.py ships in auto-review; the other skills reach it as a sibling.
-own = 'python3 "<skill-dir>/scripts/phase-review.py"'
-sibling = 'python3 "<skill-dir>/../auto-review/scripts/phase-review.py"'
+own = 'bash "<skill-dir>/scripts/python.sh" "<skill-dir>/scripts/phase-review.py"'
+sibling = (
+    'bash "<skill-dir>/../auto-review/scripts/python.sh" '
+    '"<skill-dir>/../auto-review/scripts/phase-review.py"'
+)
 for path, text, invocation in (
     (Path(sys.argv[1]), commit, sibling),
     (auto_review_path, auto_review, own),
