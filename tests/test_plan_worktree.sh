@@ -1715,7 +1715,7 @@ case_resume_before_removal() {
         want_eq "[late $by] record kept" "$WT" "$(record path)"
     done
 
-    [ "$WINDOWS" = no ] || return 0
+    [ "$WINDOWS" = no ] || { with_orca "an Orca removal that is late, and one that is not scheduled"; return 0; }
     recorded_plan remove-not-scheduled orca
     export ORCA_TERMINAL_FAIL=1
     run_pw remove "$WT" --delay 60
@@ -2294,8 +2294,12 @@ rm s1 folder=no record=no
 rm s0 folder=no record=no" "$(cat "$CLAUDE_DIR/log")"
     # `claude stop` ends the process group of the session that asked for this.
     # ps cannot say that on Windows; the removal there is checked with a real session.
-    [ "$WINDOWS" = yes ] || want_true "a process group of its own" \
+    if [ "$WINDOWS" = yes ]; then
+        echo "left out on Windows: that the cleanup has a process group of its own; case_windows_cleanup_outlives has its place"
+    else
+        want_true "a process group of its own" \
         "[ -s '$CLAUDE_DIR/group' ] && [ \"\$(cat '$CLAUDE_DIR/group')\" != \"\$(ps -o pgid= -p $$)\" ]"
+    fi
     want_eq "first wait" 7 "$(head -n 1 "$CLAUDE_DIR/sleeps")"
     want_true "worktree gone" "! git -C '$M' worktree list --porcelain | grep -qF '$WT'"
     want_eq "branch deleted" "" "$(git -C "$M" branch --list "plan/$SLUG")"
@@ -2698,6 +2702,18 @@ session.wait()' "$TEST_BASH" "$D" &
     wait_cleanup
     want_true "worktree gone" "[ ! -e '$WT' ]"
     want_eq "record cleared" "" "$(record path)"
+}
+
+# A user can have turned off Git Bash's path conversion, for Docker for example.
+# Their own setup command keeps that; what the script itself starts needs it on.
+case_windows_no_conversion() {
+    [ "$WINDOWS" = yes ] || return 0
+    fixture windows-no-conversion
+    launcher claude
+    git -C "$M" config --local plan-worktree.setup "echo \"\${MSYS_NO_PATHCONV-unset} \${MSYS2_ARG_CONV_EXCL-unset}\" >'$D/setup'"
+    OUT=$(cd "$M" && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='/a b;*' PATH="$FAKEBIN:$BASEPATH" bash "$PW" create "$SLUG" "$PLAN" 2>&1)
+    want_first launched
+    want_eq "the setup command's environment" "1 /a b;*" "$(cat "$D/setup")"
 }
 
 # The settings are part of the printed command, quoted for a shell.

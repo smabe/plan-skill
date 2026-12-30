@@ -26,6 +26,9 @@
 # session branch or worktree.
 
 set -u
+# A caller can have turned off the path conversion of Git Bash, which the paths
+# given to Git and Python here need.
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 # capture_only relies on pathspec magic. With literal pathspecs exported, its
 # pathspecs would match nothing and every move of main would look like one that

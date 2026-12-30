@@ -94,6 +94,11 @@
 # user's own defaults.
 
 set -u
+# A caller can have turned off the path conversion of Git Bash, which the paths
+# given to Git and Python here need. CONVERSION sets it again, for the user's own
+# setup command.
+CONVERSION=$(export -p | grep -E '^declare -x MSYS(_NO_PATHCONV|2_ARG_CONV_EXCL)=')
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 
 # On Windows this runs in Git Bash. Git and the programs started here use C:/...
@@ -519,7 +524,7 @@ run_setup() {
     local said code=0 out
     if [ -n "$SETUP" ]; then
         out=$(mktemp) || finish 1 "failed: no temporary file could be made for the output of plan-worktree.setup; no session was started; $(setup_again "$1")" "  path $2" "  branch $3" ${4:+"  $4"}
-        (cd "$2" && "$BASH_PROGRAM" -c "$SETUP" >"$out" 2>&1 </dev/null) || code=$?
+        (eval "$CONVERSION" && cd "$2" && "$BASH_PROGRAM" -c "$SETUP" >"$out" 2>&1 </dev/null) || code=$?
         said=$(cat "$out")
         rm -f "$out"
         [ "$code" -eq 0 ] || finish 1 "failed: plan-worktree.setup exited $code in $2; no session was started; $(setup_again "$1")" \

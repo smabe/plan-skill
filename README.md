@@ -17,12 +17,16 @@ Nothing here pushes, deploys or opens issues unless you ask for it.
 
 ## What you need
 
-- macOS or Linux, with `bash`
+- macOS or Linux, with `bash`, or Windows with [Git for Windows](https://gitforwindows.org),
+  which brings the Bash that the skills use. WSL is not needed.
 - Claude Code, logged in
 - Git 2.31 or later
-- Python 3.9 or later, as `python3` on your PATH
+- Python 3.9 or later, as `python3` on your PATH; on Windows `python` and `py` do as
+  well
 
 ## Install
+
+On Windows, type the commands on this page in Git Bash, not in PowerShell.
 
 ```bash
 git clone https://github.com/smabe/plan-skill.git
@@ -37,7 +41,8 @@ conflict and installs none of them. A Claude folder that you moved with
 
 The links lead to your clone, so `git pull` there updates the skills, and moving
 or deleting the folder breaks them. After moving it, delete the four broken links
-and run `./install.sh` again.
+and run `./install.sh` again. On Windows the links are junctions, which need no
+administrator rights.
 
 ## Your first plan
 
@@ -84,6 +89,10 @@ With worktrees on, an approved plan runs in a background session of Claude Code.
 running. Claude Code starts background sessions only in repositories you trust, so
 run `claude` once in the repository's main folder and accept its trust prompt.
 
+On Windows this needs the `claude` command line. With only the desktop app, you get
+one command for each plan instead, to paste into Git Bash once the command line is
+installed.
+
 Type `/plan` in the repository to see how each plan is doing:
 
 | Word | Meaning | What to do |
@@ -123,7 +132,12 @@ and `jq` is installed, `/auto-review` has Codex review what Claude wrote. Withou
 them, or when Codex has reached a usage limit, separate Claude agents review it
 instead. You do not have to set anything up for that.
 
+On Windows, Codex is not supported as a reviewer yet, so separate Claude agents
+always review there.
+
 ## Optional: Orca
+
+Orca is not available on Windows.
 
 To run plans in terminals of [Orca](https://orca.dev) instead of background
 sessions, set `git config --global plan-worktree.launcher orca`. Orca has to be
@@ -158,7 +172,7 @@ wins, except that `auto-review.docs` adds the two together.
 | `plan-worktree.effort` | its effort, such as `medium`; with Orca, set the model too | your default effort | yes |
 | `plan-worktree.permission-mode` | its permission mode, such as `acceptEdits`; not available with Orca | your default mode | yes |
 | `plan-worktree.setup` | a shell command that prepares a new worktree before the session starts, such as `npm ci`; it should change only files that Git ignores, and it runs again if it did not finish | nothing runs | yes |
-| `plan-worktree.root` | the folder for worktrees, as `<root>/<repo>/<plan>`; Orca uses its own | `<repo>-worktrees` beside the repository | yes |
+| `plan-worktree.root` | the folder for worktrees, as `<root>/<repo>/<plan>`; Orca uses its own; on Windows as `C:/...` or `~/...` | `<repo>-worktrees` beside the repository | yes |
 | `landing.captureOnly` | paths whose changes on the landing branch need no new test run before landing | every change needs one | no |
 | `auto-review.docs` | a folder of documentation that reviewers may read | none | yes |
 
@@ -190,7 +204,8 @@ in your repositories. So do the Git settings above and the review records under
 
 `./run-tests.sh` runs every test suite in scratch folders. It takes about a minute
 on a fast computer and a few on a slow one, and prints nothing until the first
-suite is done. It needs `jq` as well as the tools above.
+suite is done. It needs `jq` as well as the tools above. On Windows, run it in Git
+Bash, where it takes several minutes and names each case it leaves out.
 
 Nothing runs the tests on GitHub, so run them before you push or open a pull
 request.

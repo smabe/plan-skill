@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs every suite, all at the same time: each builds its own scratch
 # repositories and shares nothing with the others. Prints one line per suite,
-# and the whole output of any that failed.
+# the cases it left out on this system, and the whole output of any that failed.
 #
 # Run: ./run-tests.sh   (exit 0 = every suite passed)
 
@@ -45,6 +45,7 @@ failed=0
 for i in "${!suites[@]}"; do
     if wait "${pids[$i]}"; then
         printf 'ok   %s: %s\n' "${suites[$i]}" "$(tail -n 1 "$LOGS/$i")"
+        sed -n 's/^left out/     &/p' "$LOGS/$i"
     else
         failed=$((failed + 1))
         printf 'FAIL %s\n' "${suites[$i]}"

@@ -4,10 +4,10 @@ Phase p8 delivers instructions a Windows user can follow, proved by following
 them.
 
 ## Current state
-Current: not started
-Next: wait for P2 to P7
-Blockers: P2 to P7
-Validation: none yet
+Current: README and acceptance run done; the skill links are back as they were
+Next: the operator runs `./run-tests.sh` on the Mac and decides about merging and pushing
+Blockers: those two
+Validation: 12 suites pass in the Unix check and in the Windows check with the final code; the Windows run names the cases it leaves out
 
 ## Changes for this PC (operator, 2026-12-29)
 - `~/.claude/skills` is one link to `abe-skills/skills`. With the operator's yes at the time, it is set aside, a real folder takes its place with links to the operator's other skills, the installer runs, and the old link is put back afterwards. Nothing in `abe-skills` changes.
@@ -39,6 +39,18 @@ Validation: none yet
 
 ## Decisions & findings
 - `README.md` says "macOS or Linux, with `bash`" and "as `python3` on your PATH". A session that reads this tells its user that Windows does not work.
+
+Acceptance run, 2026-12-29, Claude Code 2.1.358. The operator asked the executing session to do it, so that session drove real `claude` sessions and gave the approvals itself. A person at the keyboard, and the desktop app, were not tried.
+1. Install: `./install.sh` linked the four skills after the old link was set aside; `--uninstall` removed them, and the old link was restored.
+2. Worktrees on: `/plan add-mean` was planned, audited and approved in a conversation with `claude -p`, and the one-time question answered with yes. The repository was P1's trusted one, not a new one, because only the operator can accept a trust prompt.
+3. Its background session wrote the code test-first, had it reviewed by separate Claude agents, committed, and read `waiting` with the ship question. That was answered in `claude attach`. The plan landed on `main`, its file is in `plans/shipped`, and worktree, branch, record, session entry and log were gone within about a minute.
+4. Worktrees off: `/plan add-largest` ran, was reviewed, committed and archived. `/commit` of a CRLF file committed that file alone, stored with LF; the operator's uncommitted `README.md` beside it was unchanged and named as left alone.
+5. A session with only the README answered that the skills install on Windows without WSL, and named the requirements.
+
+Found in the run and repaired:
+- With `MSYS_NO_PATHCONV` set, as Docker users do, Git and Python did not find the `/c/...` paths from the scripts. The scripts now ignore it, and `plan-worktree.setup` still gets it.
+- On Windows the file Claude Code names as a worker's transcript stays empty, and `transcript-order.py` printed nothing and exited 0. It now finds the real transcript, and refuses one without any action.
+- `run-tests.sh` did not name what a passing suite had left out.
 
 ## Failure modes to anticipate
 - A fault found here belongs to the phase that owns the script. Repair it there with its suite, and repeat the step that failed.

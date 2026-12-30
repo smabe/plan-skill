@@ -113,6 +113,24 @@ if command -v cygpath >/dev/null; then
     done
 fi
 
+# Git Bash users turn off its path conversion for Docker and the like. Git and
+# Python would then not find the /c/... paths that the scripts give them.
+if command -v cygpath >/dev/null; then
+    mkdir "$TMP/unconverted" && git -C "$TMP/unconverted" init -q -b main
+    git -C "$TMP/unconverted" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m seed
+    git -C "$TMP/unconverted" config landing.branch main
+    git -C "$TMP/unconverted" worktree add -q "$TMP/unconverted-wt" -b topic
+    mkdir "$TMP/unconverted/plans" && echo '# demo' >"$TMP/unconverted/plans/demo.md"
+    echo 'print("started")' >"$TMP/started.py"
+    unconverted() { OUT=$(cd "$1" && shift && MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$BASH" "$@" 2>&1); RC=$?; }
+    unconverted "$TMP" "$LAUNCHER" "$TMP/started.py"
+    want_eq "without path conversion, Python finds its program" started "$OUT"
+    unconverted "$TMP/unconverted" "$ROOT/skills/plan/scripts/plan-check.sh" demo --repo "$TMP/unconverted"
+    want_eq "without path conversion, plan-check reads the plan" 1 "$RC"
+    unconverted "$TMP/unconverted-wt" "$ROOT/skills/commit/scripts/land.sh"
+    want_eq "without path conversion, land.sh knows both checkouts" yes "$(case $OUT in *'nothing to land'*) echo yes ;; *) echo "$OUT" ;; esac)"
+fi
+
 # phase-review.py has to start where fcntl does not exist. What needs the lock
 # is refused there by name.
 git -C "$TMP" init -q -b main repo

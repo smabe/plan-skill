@@ -20,6 +20,9 @@
 # fixture before changing this check.
 
 set -u
+# A caller can have turned off the path conversion of Git Bash, which the paths
+# given to Git and Python here need.
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
 
 PROG=plan-check
 

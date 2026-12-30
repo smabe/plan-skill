@@ -17,6 +17,10 @@ case "$OSTYPE" in
     *) exec python3 "$@" ;;
 esac
 
+# A caller can have turned off the path conversion of Git Bash, which the program's
+# own path needs.
+unset MSYS_NO_PATHCONV MSYS2_ARG_CONV_EXCL
+
 for candidate in python3 python 'py -3'; do
     # The program Python is to run can be on standard input, so the probe must
     # not read it.

@@ -104,6 +104,26 @@ OUT6="$tmp/marks.out"; PYTHONIOENCODING=cp1252 python3 "$SCRIPT" "$tmp/marks.jso
 check "text outside the code page is printed as UTF-8" "$OUT6" "say   done ✓"
 if grep -q "$(printf '\r')" "$OUT6"; then bad "lines end with LF" "$OUT6"; else ok; fi
 
+# On Windows the file that Claude Code names for a worker stays empty. The real
+# transcript is under the session's folder; without one, silence would pass for
+# an examined worker.
+mkdir -p "$tmp/home/.claude/projects/repo/sess-1/subagents" "$tmp/tasks/sess-1/tasks"
+cp "$tmp/claude.jsonl" "$tmp/home/.claude/projects/repo/sess-1/subagents/agent-abc1.jsonl"
+: >"$tmp/tasks/sess-1/tasks/abc1.output"
+: >"$tmp/tasks/sess-1/tasks/abc2.output"
+WANT=$(python3 "$SCRIPT" "$tmp/claude.jsonl" | tr -d '\r')
+GOT=$(HOME="$tmp/home" USERPROFILE="$tmp/home" python3 "$SCRIPT" "$tmp/tasks/sess-1/tasks/abc1.output" 2>/dev/null | tr -d '\r')
+if [ -n "$WANT" ] && [ "$GOT" = "$WANT" ]; then ok; else printf "%s\n" "$GOT" >"$tmp/got"; bad "an empty task file leads to the worker's transcript" "$tmp/got"; fi
+OUT=$(HOME="$tmp/home" USERPROFILE="$tmp/home" python3 "$SCRIPT" "$tmp/tasks/sess-1/tasks/abc2.output" 2>&1); RC=$?
+case "$RC $OUT" in "2 "*"is empty"*) ok ;; *) printf "%s\n" "exit $RC: $OUT" >"$tmp/got"; bad "an empty transcript is refused" "$tmp/got" ;; esac
+
+# Neither is a file without a single record of the worker's.
+for text in '' 'no json' '{"type":"user","message":{"role":"user","content":"go"}}'; do
+    printf '%s\n' "$text" >"$tmp/nothing"
+    python3 "$SCRIPT" "$tmp/nothing" >"$tmp/got" 2>&1; RC=$?
+    if [ "$RC" -eq 2 ]; then ok; else bad "a file without a tool call is refused (exit $RC): $text" "$tmp/got"; fi
+done
+
 # --grep narrows without reordering.
 OUT3="$tmp/grep.out"; python3 "$SCRIPT" "$tmp/claude.jsonl" --grep prod.py > "$OUT3" 2>&1
 check "--grep keeps matching rows"                 "$OUT3" "/repo/src/prod.py"

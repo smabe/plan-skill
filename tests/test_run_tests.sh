@@ -35,6 +35,13 @@ OUT=$(bash "$TMP/run-tests.sh" 2>&1)
 RC=$?
 check "a run whose suites all pass exits 0" [ "$RC" -eq 0 ]
 
+# "ok" alone would claim cases that a suite could not run on this system.
+printf 'echo "left out: a case"\necho noise\necho "stand-in passed"\n' >"$TMP/tests/test_partial.sh"
+OUT=$(bash "$TMP/run-tests.sh" 2>&1)
+check "a case that a passing suite left out is named" has "     left out: a case"
+check "nothing else of a passing suite is shown" [ "$(printf '%s\n' "$OUT" | grep -c noise)" -eq 0 ]
+rm -f "$TMP/tests/test_partial.sh"
+
 # A suite must not pass because the skills happen to be installed for the person
 # running it, so the caller's HOME never reaches a suite.
 mkdir -p "$TMP/caller/.claude/skills"

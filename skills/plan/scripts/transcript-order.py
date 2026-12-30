@@ -23,10 +23,13 @@ because the result is the part that is too big to print and the verdict is a
 single field. Failing test names come with it when the runner reports them.
 
 Usage: transcript-order.py <transcript.jsonl> [--width N] [--grep PATTERN]
+Exit: 0 printed, 2 wrong usage or a transcript without any action
 """
 
 import argparse
+import glob
 import json
+import os
 import sys
 
 WIDTH = 220
@@ -157,6 +160,24 @@ def events(path):
     return rows, results
 
 
+def written(path):
+    """The transcript to read for path, or None when there is only an empty file.
+
+    Claude Code names a worker's transcript <session>/tasks/<worker>.output. On
+    Windows that file stays empty, and the transcript is in the session's own
+    folder under ~/.claude/projects.
+    """
+    if not os.path.isfile(path) or os.path.getsize(path):
+        return path
+    tasks, name = os.path.split(os.path.abspath(path))
+    session = os.path.basename(os.path.dirname(tasks))
+    found = glob.glob(os.path.join(
+        glob.escape(os.path.expanduser("~")), ".claude", "projects", "*",
+        glob.escape(session), "subagents", "**",
+        "agent-%s.jsonl" % glob.escape(os.path.splitext(name)[0])), recursive=True)
+    return found[0] if len(found) == 1 and os.path.getsize(found[0]) else None
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("transcript")
@@ -171,7 +192,16 @@ def main(argv):
     # which on Windows is a code page, does not decide the encoding.
     sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
 
-    rows, results = events(args.transcript)
+    transcript = written(args.transcript)
+    if transcript is None:
+        print("%s is empty, and no transcript of that worker was found; this says "
+              "nothing about what it did" % args.transcript, file=sys.stderr)
+        return 2
+    rows, results = events(transcript)
+    if not rows:
+        print("%s holds no action of a worker; this says nothing about what it did"
+              % transcript, file=sys.stderr)
+        return 2
     for ts, kind, name, detail, call_id in rows:
         if args.grep and args.grep not in detail:
             continue
