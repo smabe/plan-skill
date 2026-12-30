@@ -5,8 +5,8 @@ them.
 
 ## Current state
 Current: README and acceptance run done; the skill links are back as they were
-Next: the operator runs `./run-tests.sh` on the Mac and decides about merging and pushing
-Blockers: those two
+Next: none
+Blockers: none; the operator skipped the Mac check, so that criterion is waived and macOS is untested
 Validation: 12 suites pass in the Unix check and in the Windows check with the final code; the Windows run names the cases it leaves out
 
 ## Changes for this PC (operator, 2026-12-29)
