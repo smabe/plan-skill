@@ -20,6 +20,15 @@ SLUG="$PROJECTS/-Users-fixture-elsewhere"
 FX="$TMP/fixture.py"
 mkdir -p "$NO_HOOKS" "$SLUG"
 
+# On Windows the home folder is USERPROFILE and a link is a junction, because
+# `ln -s` would copy there.
+WINDOWS=no
+case "$OSTYPE" in msys* | cygwin*) WINDOWS=yes ;; esac
+link() { # <target> <link>
+    if [ "$WINDOWS" = no ]; then ln -s "$1" "$2"; return; fi
+    MSYS_NO_PATHCONV=1 cmd.exe /d /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null
+}
+
 T0=1800000000
 TAB=$(printf '\t')
 
@@ -40,6 +49,7 @@ import argparse
 import datetime as dt
 import decimal
 import json
+import os
 import uuid
 
 
@@ -65,6 +75,8 @@ parser.add_argument("--applied-new", help="newString the tool reports applying")
 parser.add_argument("--no-applied", action="store_true", help="omit toolUseResult")
 parser.add_argument("--error", action="store_true")
 args = parser.parse_args()
+if os.name == "nt" and args.path:
+    args.path = args.path.replace("/", "\\")  # as Claude Code records it there
 
 with open(args.transcript, "a", encoding="utf-8") as out:
     if args.tool == "truncated":
@@ -155,6 +167,8 @@ init_repo() {
     git -C "$repo" config user.name Fixture
     git -C "$repo" config user.email fixture@example.invalid
     git -C "$repo" config core.hooksPath "$NO_HOOKS"
+    # Git for Windows turns this on for the whole machine.
+    git -C "$repo" config core.autocrlf false
     printf '%s\n' "$repo"
 }
 
@@ -171,7 +185,7 @@ make_repo() {
 run_from() {
     local cwd=$1 sid=$2 repo=$3
     shift 3
-    (cd "$cwd" && HOME="$FAKE_HOME" CLAUDE_CODE_SESSION_ID="$sid" \
+    (cd "$cwd" && HOME="$FAKE_HOME" USERPROFILE="$FAKE_HOME" CLAUDE_CODE_SESSION_ID="$sid" \
         python3 "$HELPER" --repo "$repo" "$@") >"$OUT" 2>"$ERR"
     RC=$?
 }
@@ -251,7 +265,7 @@ expect_output "2 failed Write and Edit are not session edits" \
 # 3. A path edited through a symlink maps to its repo-relative real path.
 S=case3
 R=$(make_repo r3)
-ln -s "$R" "$TMP/link-r3"
+link "$R" "$TMP/link-r3"
 mkdir -p "$R/sub"
 record "$(transcript $S)" Write "$TMP/link-r3/sub/via-link.txt" \
     --at $((T0 + 100)) --content $'linked\n'
@@ -294,7 +308,7 @@ S=case6
 R=$(make_repo r6)
 record "$(transcript $S)" Write "$R/present.txt" --at $((T0 + 100)) --content $'present\n'
 printf 'present\n' >"$R/present.txt"
-(cd "$TMP" && env -u CLAUDE_CODE_SESSION_ID HOME="$FAKE_HOME" \
+(cd "$TMP" && env -u CLAUDE_CODE_SESSION_ID HOME="$FAKE_HOME" USERPROFILE="$FAKE_HOME" \
     python3 "$HELPER" --repo "$R") >"$OUT" 2>"$ERR"
 RC=$?
 expect_no_session "6 unset CLAUDE_CODE_SESSION_ID"
@@ -547,6 +561,9 @@ else
 fi
 
 # A path containing a newline survives the -z form intact.
+if [ "$WINDOWS" = yes ]; then
+    printf 'left out: 12 a path containing a newline, which Windows cannot store\n'
+else
 S=case12n
 R=$(make_repo r12n)
 NL_NAME=$'line\nbreak.txt'
@@ -563,6 +580,7 @@ if [ "$RC" -eq 0 ] && [ "${#RECORDS[@]}" -eq 1 ] \
     ok
 else
     bad "12 -z round-trips a path containing a newline ($(describe_run))"
+fi
 fi
 
 # 13. A staged rename is reported as its two sides.
@@ -590,6 +608,108 @@ expect_environment_error "14 missing --repo directory"
     python3 "$HELPER") >"$OUT" 2>"$ERR"
 RC=$?
 expect_environment_error "14 no --repo argument"
+
+# 30. A worktree with CRLF where Git stores LF, as core.autocrlf=true makes it. The
+# transcript holds LF. What Git's own conversion removes is nobody's change;
+# another person's line still is.
+crlf_repo() { # <name>: tracked.txt is LF in Git and CRLF in the worktree
+    local repo
+    repo=$(make_repo "$1")
+    printf 'one\ntwo\nthree\n' >"$repo/tracked.txt"
+    git -C "$repo" add tracked.txt
+    commit_at "$repo" $((T0 + 10)) tracked
+    git -C "$repo" config core.autocrlf true
+    printf '%s\n' "$repo"
+}
+S=case30
+R=$(crlf_repo r30)
+record "$(transcript $S)" Edit "$R/tracked.txt" --at $((T0 + 100)) \
+    --old $'one\ntwo\n' --new $'one\n2\n'
+printf 'one\r\n2\r\nthree\r\n' >"$R/tracked.txt"
+run $S "$R"
+expect_output "30 a CRLF worktree edited only by the session" "$(printf 'mine\ttracked.txt')"
+printf 'one\r\n2\r\nthree\r\nsomebody else\r\n' >"$R/tracked.txt"
+run $S "$R"
+expect_output "30 a CRLF worktree somebody else edited as well" "$(printf 'mixed\ttracked.txt')"
+record "$(transcript $S)" Write "$R/new.txt" --at $((T0 + 110)) --content $'a\nb\n'
+printf 'a\r\nb\r\n' >"$R/new.txt"
+run $S "$R"
+expect_record "30 a new file with CRLF" mine new.txt
+
+# 31. When Git holds the file with CRLF, `git add` keeps CRLF, so a change of its
+# line endings is one Git would commit, and the session did not make it.
+S=case31
+for where in head index; do
+    R=$(make_repo "r31-$where")
+    git -C "$R" config core.autocrlf false
+    [ "$where" = head ] || { printf 'a\nb\n' >"$R/eol.txt"; git -C "$R" add eol.txt; commit_at "$R" $((T0 + 10)) lf; }
+    printf 'a\r\nb\r\n' >"$R/eol.txt"
+    git -C "$R" add eol.txt
+    [ "$where" = index ] || commit_at "$R" $((T0 + 10)) crlf
+    git -C "$R" config core.autocrlf true
+    record "$(transcript "$S$where")" Write "$R/eol.txt" --at $((T0 + 100)) --content $'A\nb\n'
+    printf 'A\r\nb\r\n' >"$R/eol.txt"
+    run "$S$where" "$R"
+    expect_output "31 line endings changed by somebody else, CRLF in the $where" "$(printf 'mixed\teol.txt')"
+done
+
+# 32. An edited file on another drive is outside the repository. Windows' path
+# rules are used through the function everywhere, and the command where a second
+# drive can be written.
+if python3 - "$HELPER" <<'PY'
+import importlib.util, ntpath, pathlib, sys, types
+spec = importlib.util.spec_from_file_location("session_files", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+module.os = types.SimpleNamespace(path=ntpath, curdir=".", pardir="..", sep="\\")
+module.Path = pathlib.PureWindowsPath
+assert module.repo_relative("Y:\\other\\x.txt", "X:\\repo") is None
+assert module.repo_relative("X:\\repo\\sub\\x.txt", "X:\\repo") == "sub/x.txt"
+PY
+then ok; else bad "32 a path on another drive is outside the repository"; fi
+if [ "$WINDOWS" = yes ]; then
+    here=$(cygpath -w "$TMP")
+    OTHER=
+    for drive in d e f g; do
+        [ "$drive:" != "$(printf '%s' "${here%%:*}:" | tr 'A-Z' 'a-z')" ] || continue
+        OTHER=$(mktemp -d "/$drive/session-files.XXXXXX" 2>/dev/null) && break
+        OTHER=
+    done
+    if [ -z "$OTHER" ]; then
+        printf 'left out: 32 an edited file on another drive, because there is no second drive to write to\n'
+    else
+        trap 'rm -rf "$TMP" "${OTHER:?}"' EXIT
+        S=case32
+        R=$(make_repo r32)
+        record "$(transcript $S)" Write "$(cygpath -m "$OTHER")/far.txt" --at $((T0 + 100)) --content $'far\n'
+        record "$(transcript $S)" Write "$R/near.txt" --at $((T0 + 110)) --content $'near\n'
+        printf 'far\n' >"$OTHER/far.txt"
+        printf 'near\n' >"$R/near.txt"
+        run $S "$R"
+        expect_output "32 an edited file on another drive" "$(printf 'mine\tnear.txt')"
+    fi
+fi
+
+# 33. Git on Windows keeps the case a folder had when it was added, and lists a file
+# behind a junction as one of the repository. Both are still the session's own.
+if [ "$WINDOWS" = yes ]; then
+    S=case33
+    R=$(make_repo r33)
+    mkdir "$R/src" "$TMP/outside33"
+    printf 'a\n' >"$R/src/a.txt"
+    printf 'j\n' >"$TMP/outside33/j.txt"
+    link "$TMP/outside33" "$R/joined"
+    git -C "$R" add -A
+    commit_at "$R" $((T0 + 10)) base
+    mv "$R/src" "$R/tmp-src" && mv "$R/tmp-src" "$R/Src"
+    record "$(transcript $S)" Write "$R/Src/a.txt" --at $((T0 + 100)) --content $'mine\n'
+    record "$(transcript $S)" Write "$R/joined/j.txt" --at $((T0 + 110)) --content $'mine\n'
+    printf 'mine\n' >"$R/Src/a.txt"
+    printf 'mine\n' >"$TMP/outside33/j.txt"
+    run $S "$R"
+    expect_output "33 another case on disk, and through a junction" "$(printf 'mine\tjoined/j.txt\nmine\tsrc/a.txt')"
+fi
 
 printf 'session-files fixtures: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -4,10 +4,10 @@ Phase p3 delivers `session-files.py` answers that are right on Windows, and
 transcript output that does not fail there.
 
 ## Current state
-Current: not started
-Next: wait for P2
-Blockers: P2
-Validation: none yet
+Current: done
+Next: P4
+Blockers: none
+Validation: review: 2 findings, both repaired; suites pass in both checks (session-files 51 on Windows)
 
 ## Locked decisions
 - `mine` keeps its meaning: the session's recorded edits account for everything Git would commit for that file. A difference that Git's own conversion removes on commit is not somebody else's change.
@@ -29,6 +29,7 @@ Validation: none yet
 - Reproduced on macOS with `core.autocrlf=true`: a file only the session edited reads `mixed`, so this repairs macOS and Linux too.
 - `git hash-object` is not always what `git add` stores: when the index already holds a CRLF version, `git add` keeps the CRLF under `core.autocrlf=true` and `git hash-object` removes it (tried on macOS). Such a file keeps today's exact comparison and can read `mixed`.
 - `os.path.relpath` raises `ValueError` across drives, and `/commit` has no rule for the traceback that follows.
+- Review: Git on Windows lists a file by the case it was added with, and one behind a junction as the repository's own, while the real path has neither. Such a file read `other` and would have been left out of a commit; edits are now matched to Git's names.
 
 ## Failure modes to anticipate
 - A hash of the wrong path applies the wrong attributes. The path given to Git is the one relative to the repository's top.

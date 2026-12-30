@@ -95,6 +95,15 @@ if grep -q "Model Catalog" "$OUT5"; then
     bad "runner diagnostics are not mistaken for failing tests" "$OUT5"
 else ok; fi
 
+# Piped output uses the system's code page on Windows, where the marks below do
+# not exist, and Windows' line ends. This script can be started without python.sh.
+cat > "$tmp/marks.jsonl" <<'JSON'
+{"type":"assistant","timestamp":"2026-01-01T14:00:01.000Z","message":{"role":"assistant","content":[{"type":"text","text":"done \u2713"}]}}
+JSON
+OUT6="$tmp/marks.out"; PYTHONIOENCODING=cp1252 python3 "$SCRIPT" "$tmp/marks.jsonl" 2>&1 | cat > "$OUT6"
+check "text outside the code page is printed as UTF-8" "$OUT6" "say   done ✓"
+if grep -q "$(printf '\r')" "$OUT6"; then bad "lines end with LF" "$OUT6"; else ok; fi
+
 # --grep narrows without reordering.
 OUT3="$tmp/grep.out"; python3 "$SCRIPT" "$tmp/claude.jsonl" --grep prod.py > "$OUT3" 2>&1
 check "--grep keeps matching rows"                 "$OUT3" "/repo/src/prod.py"

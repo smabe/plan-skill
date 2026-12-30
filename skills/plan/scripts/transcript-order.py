@@ -167,6 +167,9 @@ def main(argv):
     ap.add_argument("--grep", default=None,
                     help="only print rows whose detail contains this substring")
     args = ap.parse_args(argv[1:])
+    # A transcript holds any character and is read by a model, so the locale,
+    # which on Windows is a code page, does not decide the encoding.
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
 
     rows, results = events(args.transcript)
     for ts, kind, name, detail, call_id in rows:

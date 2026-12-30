@@ -37,7 +37,8 @@ both sides of a rename listed. Output is one record per changed path,
   mine   the session's successful Edit/Write records since the last
          first-parent commit that touched the path, replayed from HEAD (or
          from empty when the path is not in HEAD), reproduce its worktree
-         bytes exactly
+         bytes exactly, or what git would store of them when only its own
+         line-ending conversion or filter makes the difference
   mixed  the session edited the path since that commit, but the replay fails
          or differs from the worktree: it holds changes the session's
          recorded edits do not account for
@@ -203,10 +204,14 @@ def read_session_edits(paths: Iterable[Path]) -> list[SessionEdit]:
     return edits
 
 
-def _git(top: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+def _git(
+    top: str, *args: str, stdin: bytes | None = None
+) -> subprocess.CompletedProcess[bytes]:
     env = dict(os.environ, GIT_LITERAL_PATHSPECS="1", GIT_OPTIONAL_LOCKS="0")
     try:
-        return subprocess.run(["git", "-C", top, *args], capture_output=True, env=env)
+        return subprocess.run(
+            ["git", "-C", top, *args], capture_output=True, env=env, input=stdin
+        )
     except OSError as error:
         raise HelperError(f"cannot run git: {error}") from error
 
@@ -329,13 +334,78 @@ def worktree_bytes(top: str, path: str) -> bytes | None:
         return None
 
 
+def _index_holds_crlf(top: str, path: str) -> bool:
+    for entry in _git_ok(top, "ls-files", "-s", "-z", "--", path).split(b"\0"):
+        fields = entry.partition(b"\t")[0].split(b" ")
+        if len(fields) == 3 and fields[0] != b"160000":
+            if b"\r\n" in _git_ok(top, "cat-file", "blob", os.fsdecode(fields[1])):
+                return True
+    return False
+
+
+def stored_as(top: str, path: str, base: bytes, final: bytes) -> bool:
+    """Whether git would store the worktree file as exactly these bytes.
+
+    The transcript records text with LF even where the worktree has CRLF. A
+    difference that git's own conversion removes on commit is nobody's change.
+    When git already holds the file with CRLF, `git add` can keep CRLF where
+    `git hash-object` removes it, so there a changed line ending could be
+    somebody's and the caller's exact comparison stands.
+    """
+    if b"\r\n" in base or _index_holds_crlf(top, path):
+        return False
+    stored = _git(top, "hash-object", "--", path)
+    replayed = _git(top, "hash-object", "--no-filters", "--stdin", stdin=final)
+    return (
+        stored.returncode == 0
+        and replayed.returncode == 0
+        and stored.stdout == replayed.stdout
+    )
+
+
 def repo_relative(path: str, top_real: str) -> str | None:
-    relative = os.path.relpath(os.path.realpath(path), top_real)
+    try:
+        relative = os.path.relpath(os.path.realpath(path), top_real)
+    except ValueError:  # another drive on Windows
+        return None
     if relative == os.curdir or relative == os.pardir:
         return None
     if relative.startswith(os.pardir + os.sep) or os.path.isabs(relative):
         return None
     return Path(relative).as_posix()
+
+
+def as_git_names_them(
+    top: str,
+    by_path: dict[str, list[SessionEdit]],
+    edits: list[SessionEdit],
+    changed: list[str],
+) -> dict[str, list[SessionEdit]]:
+    """The edits by the path Git lists, for Windows.
+
+    There Git keeps the case a name had when it was added, while the real path
+    has the one on disk, and Git goes through a junction as through a folder,
+    while the real path leaves it.
+    """
+    known = set(changed)
+    folded: dict[str, list[str]] = {}
+    for path in changed:
+        folded.setdefault(path.casefold(), []).append(path)
+    found: dict[str, list[SessionEdit]] = {}
+    for real, group in by_path.items():
+        same = folded.get(real.casefold(), [])
+        name = same[0] if real not in known and len(same) == 1 else real
+        found.setdefault(name, []).extend(group)
+    placed = {id(edit) for name in known for edit in found.get(name, [])}
+    prefix = os.path.normcase(os.path.abspath(top)).rstrip(os.sep) + os.sep
+    for edit in edits:
+        written = os.path.abspath(edit.path)
+        if id(edit) in placed or not os.path.normcase(written).startswith(prefix):
+            continue
+        same = folded.get(Path(written[len(prefix) :]).as_posix().casefold(), [])
+        if len(same) == 1:
+            found.setdefault(same[0], []).append(edit)
+    return found
 
 
 def classify(top: str, edits: list[SessionEdit]) -> list[tuple[str, str]]:
@@ -348,7 +418,10 @@ def classify(top: str, edits: list[SessionEdit]) -> list[tuple[str, str]]:
 
     head = has_head(top)
     records = []
-    for path in changed_paths(top):
+    changed = changed_paths(top)
+    if os.name == "nt":
+        by_path = as_git_names_them(top, by_path, edits, changed)
+    for path in changed:
         touched = by_path.get(path)
         if not touched:
             records.append(("other", path))
@@ -368,7 +441,11 @@ def classify(top: str, edits: list[SessionEdit]) -> list[tuple[str, str]]:
         base = head_bytes(top, path) if head else b""
         final = replay(base, relevant)
         current = worktree_bytes(top, path)
-        owned = final is not None and current is not None and final == current
+        owned = (
+            final is not None
+            and current is not None
+            and (final == current or stored_as(top, path, base, final))
+        )
         records.append(("mine" if owned else "mixed", path))
     return records
 
