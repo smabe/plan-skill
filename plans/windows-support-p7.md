@@ -4,10 +4,10 @@ Phase p7 delivers `create`, `status`, `resume` and `remove` with a real
 background session on Windows.
 
 ## Current state
-Current: not started
-Next: wait for P1 and P6
-Blockers: P6; P1 questions 1 to 6 and 9
-Validation: none yet
+Current: done, except that `session-repo` stays until P8, because the operator has a session open in it
+Next: P8
+Blockers: none
+Validation: 12 suites pass in both checks. Live, with Claude Code 2.1.358: `create` and `resume` said launched, `status` running, a second `resume` was refused, after `claude stop` it read stopped; a removal asked for from inside the session was scheduled and took worktree, branch, record, session entry, process and temporary copy away, and left a junction's target alone
 
 ## Locked decisions
 - A plan has one session. When the script cannot tell whether one is there, or is being started, it starts none.
@@ -40,6 +40,10 @@ Validation: none yet
 
 - P1 question 9: Git 2.53.0 empties the target of an ignored junction in a worktree it removes, without `--force` too, and exits 0. So the helper unlinks junctions before any removal, and the printed removal does the same.
 - P1 question 5: `CREATE_BREAKAWAY_FROM_JOB` is refused inside a session. `CREATE_NO_WINDOW` with `CREATE_NEW_PROCESS_GROUP` outlives the shell; WMI's `Win32_Process.Create` leaves the job altogether and is the fallback if `claude stop` ends the first.
+- Live: `CREATE_NO_WINDOW` with `CREATE_NEW_PROCESS_GROUP` outlives `claude stop` of the session that asked, so the WMI fallback is not needed.
+- Live: `//plan demo` arrives in the real session as `/plan demo`.
+- Live: a session that ends its turn within seconds is reported as undelivered, since it was not seen working, and one that asks for its removal while `resume` still watches the launch is refused. Both start and remove nothing.
+- A removal unlinks junctions only after its own checks pass, and Git is called only when that succeeded: Git's own check follows `status.showUntrackedFiles` and can miss files that ours sees.
 
 ## Failure modes to anticipate
 - The Python launcher can lie in the worktree being removed: the cleanup calls Python only before the removal.

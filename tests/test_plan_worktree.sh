@@ -24,6 +24,43 @@ if [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
 fi
 TMP=$(cd "$TMP" && pwd -P)
 
+# On Windows every path here has the spelling Git prints there, C:/..., except on
+# PATH. PROMPT is how a printed command writes /plan, LIVE_PID a process that is
+# there. Orca is not supported there, so its cases are left out by name.
+WINDOWS=no PROMPT=/plan IN_SHELL= IN_BASH= LIVE_PID=1 TMP_UNIX=$TMP
+case "$OSTYPE" in
+    msys* | cygwin*)
+        WINDOWS=yes PROMPT=//plan IN_SHELL=" in Git Bash" IN_BASH="in Git Bash: " LIVE_PID=$$
+        TMP=$(cygpath -m -l "$TMP")
+        ;;
+esac
+
+# link <target> <link>: a link to a folder; on Windows a junction, because ln
+# makes a copy there.
+link() {
+    if [ "$WINDOWS" = yes ]; then
+        MSYS_NO_PATHCONV=1 "$(cygpath -S)/cmd.exe" /d /c mklink /J "$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null
+    else
+        ln -s "$1" "$2"
+    fi
+}
+# tool_link <program> <folder>: that program in a folder for PATH; on Windows a
+# script that starts it, which a copy could not without its libraries.
+tool_link() {
+    if [ "$WINDOWS" = yes ]; then
+        printf '#!/bin/bash\nexec "%s" "$@"\n' "$(command -v "$1")" >"$2/$1"
+    else
+        ln -s "$(command -v "$1")" "$2/$1"
+    fi
+}
+
+# with_orca <command>...: run it, except on Windows, where it is named instead.
+with_orca() {
+    if [ "$WINDOWS" = yes ]; then printf 'left out on Windows, which has no Orca: %s\n' "$*"; else "$@"; fi
+}
+# Cases that are about Orca only.
+ORCA_CASES=" create_bare_result create_effort_alone create_launch_lost create_launched create_model_settings create_orca_failed create_orca_permission_mode create_orca_unusable create_plan_missing_in_worktree create_prompt_delivery create_test_prompt remove_by_orca remove_cleanup remove_cleanup_rm_failed remove_orca_unusable remove_scheduled remove_terminal_failed resume_orca resume_orca_refused "
+
 pass=0
 fail=0
 ok() { pass=$((pass + 1)); }
@@ -51,10 +88,19 @@ git config --global advice.detachedHead false
 # The script runs with the fake orca first and only system directories after
 # it, so the operator's real orca (in /Applications or ~/.local/bin) is never
 # reachable. NOORCA has no orca at all.
-FAKEBIN="$TMP/fakebin"
-NOORCA="$TMP/noorca"
+FAKEBIN="$TMP_UNIX/fakebin"
+NOORCA="$TMP_UNIX/noorca"
 BASEPATH=/usr/bin:/bin:/usr/sbin:/sbin
 mkdir -p "$FAKEBIN" "$NOORCA"
+# The bash a stand-in starts: without a path it can be WSL's on Windows, where Git
+# and Python are not in the system folders either.
+export TEST_BASH=bash
+if [ "$WINDOWS" = yes ]; then
+    TEST_BASH=$(cygpath -m "$BASH")
+    mkdir "$TMP/python"
+    tool_link python3 "$TMP/python"
+    BASEPATH="$TMP_UNIX/python:/mingw64/bin:$BASEPATH"
+fi
 
 # The fake orca. It appends each invocation's arguments, space-joined, to
 # $ORCA_LOG and answers with canned JSON shaped like Orca 1.4.262's, steered
@@ -206,8 +252,12 @@ def save():
 
 
 def log(text):
-    with open(D + "/log", "a") as f:
+    with open(D + "/log", "a", newline="\n") as f:
         f.write(text + "\n")
+
+
+def here():
+    return os.getcwd().replace("\\", "/") if os.name == "nt" else os.getcwd()
 
 
 def now(row):
@@ -243,10 +293,10 @@ if args[:1] == ["agents"]:
         out.append(shown)
     print(json.dumps(out, indent=2))
 elif args[:1] == ["--bg"]:
-    log("bg cwd=%s args=%s" % (os.getcwd(), " ".join(args[1:])))
+    log("bg cwd=%s args=%s" % (here(), " ".join(args[1:])))
     hook = os.environ.pop("CLAUDE_BG_HOOK", "")
     if hook:
-        subprocess.run(["bash", "-c", hook])
+        subprocess.run([os.environ["TEST_BASH"], "-c", hook])
     how = os.environ.get("CLAUDE_BG", "")
     if how == "untrusted":
         sys.exit("Workspace not trusted. Run `claude` in %s once and accept the trust prompt, then retry." % os.getcwd())
@@ -279,7 +329,7 @@ elif args[:1] in (["stop"], ["rm"]):
         row["timeline"] = "0=%s/%s 5=-/%s" % (status, state, end) if how == "slow" else "0=-/" + end
     save()
 else:
-    log("run cwd=%s args=%s" % (os.getcwd(), " ".join(args)))
+    log("run cwd=%s args=%s" % (here(), " ".join(args)))
 EOF
 chmod +x "$FAKEBIN/claude"
 
@@ -292,6 +342,7 @@ cat >"$FAKEBIN/sleep" <<'EOF'
 printf '%s\n' "$1" >>"$CLAUDE_DIR/sleeps"
 echo $(($(cat "$CLAUDE_DIR/clock") + $1)) >"$CLAUDE_DIR/clock"
 if [ -n "${SLEEP_HOOK:-}" ] && [ "$(wc -l <"$CLAUDE_DIR/sleeps")" -eq 1 ]; then eval "$SLEEP_HOOK"; fi
+[ -z "${SLEEP_ALWAYS:-}" ] || . "$SLEEP_ALWAYS"
 [ "$(cat "$CLAUDE_DIR/clock")" -lt 1000 ] || kill "$PPID"
 exit 0
 EOF
@@ -321,7 +372,7 @@ fixture() {
     D="$TMP/$1"
     M="$D/main"
     mkdir -p "$D/orca" "$D/claude"
-    git config --global plan-worktree.launcher orca
+    git config --global plan-worktree.launcher "$([ "$WINDOWS" = yes ] && echo claude || echo orca)"
     git init -q -b main "$M"
     (
         cd "$M" || exit 1
@@ -333,6 +384,7 @@ fixture() {
     ) || bad "fixture $1 could not be built"
     PLAN=$(git -C "$M" rev-parse HEAD)
     export ORCA_DIR="$D/orca" ORCA_LOG="$D/orca/log" ORCA_WS="$D/ws"
+    [ "$WINDOWS" = no ] || ORCA_WS="$D/main-worktrees" # where the launcher used there puts them
     : >"$ORCA_LOG"
     unset ORCA_STATE ORCA_REPO ORCA_CREATE_SHAPE ORCA_BRANCH_SUFFIX ORCA_NAME_SUFFIX \
         ORCA_BASE ORCA_PROMPT_OUTCOME ORCA_RM_FAIL ORCA_TERMINAL_FAIL ORCA_LAUNCH_LOST ORCA_CLOSE
@@ -386,6 +438,24 @@ orca_log_has() { grep -qF -- "$1" "$ORCA_LOG"; }
 # orca_called <subcommand>: some fake orca invocation was that subcommand (a
 # --command text that merely mentions it does not count).
 orca_called() { grep -q "^$1 " "$ORCA_LOG"; }
+
+# keep_folder <folder>: make its file impossible to delete, until free_folder. On
+# Windows a program has it open.
+keep_folder() {
+    if [ "$WINDOWS" = no ]; then chmod 555 "$1"; return; fi
+    python3 -c 'import sys, time
+with open(sys.argv[1] + "/file"):
+    open(sys.argv[2], "w").close()
+    time.sleep(90)' "$1" "$D/kept" &
+    KEEPER=$!
+    local i
+    for i in $(seq 1 100); do [ ! -e "$D/kept" ] || break; /bin/sleep 0.1; done
+}
+free_folder() {
+    if [ "$WINDOWS" = no ]; then chmod 755 "$1"; return; fi
+    kill -9 "$KEEPER" 2>/dev/null
+    wait "$KEEPER" 2>/dev/null
+}
 
 # launcher <value>: the launcher of this fixture's repository.
 launcher() { git -C "$M" config --local plan-worktree.launcher "$1"; }
@@ -446,7 +516,7 @@ unusable_row() {
     want_rc 30 "[$label]"
     want_first "printed: Orca is not usable here ($2)" "[$label]"
     want_out "git -C '$M' worktree add --no-track -b 'plan/$SLUG' '$D/main-worktrees/$SLUG' 'main'" "[$label] output"
-    want_out "cd '$D/main-worktrees/$SLUG' && claude '/plan $SLUG'" "[$label] output"
+    want_out "cd '$D/main-worktrees/$SLUG' && claude '$PROMPT $SLUG'" "[$label] output"
     want_true "[$label] no worktree create" "! orca_log_has 'worktree create'"
     want_true "[$label] no agent launch" "! orca_log_has 'agent launch'"
     want_eq "[$label] repository state" "$before" "$(state)"
@@ -466,20 +536,24 @@ case_no_python() {
     local tool before
     mkdir "$D/bin"
     for tool in basename bash cat git grep sed sort tr; do
-        ln -s "$(command -v "$tool")" "$D/bin/$tool"
+        tool_link "$tool" "$D/bin"
     done
-    RUN_PATH="$D/bin"
+    RUN_PATH="$(cd "$D/bin" && pwd)"
     run_pw create "$SLUG" "$PLAN"
     want_rc 30 "[no orca]"
-    ln -s "$FAKEBIN/orca" "$D/bin/orca"
-    git -C "$M" worktree add -q -b other "$D/other"
-    before=$(state)
-    run_pw create "$SLUG" "$PLAN"
-    want_rc 1 "[create]"
-    want_first "failed: python3" "[create]"
-    run_pw remove "$D/other" --delay 0
-    want_rc 1 "[remove]"
-    want_first "failed: python3" "[remove]"
+    if [ "$WINDOWS" = yes ]; then
+        with_orca "a ready Orca without Python"
+    else
+        ln -s "$FAKEBIN/orca" "$D/bin/orca"
+        git -C "$M" worktree add -q -b other "$D/other"
+        before=$(state)
+        run_pw create "$SLUG" "$PLAN"
+        want_rc 1 "[create]"
+        want_first "failed: python3" "[create]"
+        run_pw remove "$D/other" --delay 0
+        want_rc 1 "[remove]"
+        want_first "failed: python3" "[remove]"
+    fi
     # Claude Code's session list takes Python too, so its launcher says the same.
     launcher claude
     ln -s "$FAKEBIN/claude" "$D/bin/claude"
@@ -513,14 +587,15 @@ fallback_create_row() {
         # and trailing slashes, and through a link. Git lists the worktree by
         # its real path, so the record must hold that one or find misses it.
         mkdir "$D/real home"
-        ln -s "$D/real home" "$D/home"
+        link "$D/real home" "$D/home"
         export HOME="$D/home"
         git config --global plan-worktree.root '~/work//trees/'
         wt="$D/real home/work/trees/main/$SLUG"
     fi
     export ORCA_STATE=starting
+    [ "$WINDOWS" = no ] || launcher print
     mkdir -p "$D/claudebin"
-    printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$PWD" "$*" >>"%s"\n' "$D/claude.log" >"$D/claudebin/claude"
+    printf '#!/usr/bin/env python3\nimport os, sys\nopen("%s", "a", newline="\\n").write(os.getcwd().replace(os.sep, "/") + "|" + " ".join(sys.argv[1:]) + "\\n")\n' "$D/claude.log" >"$D/claudebin/claude"
     chmod +x "$D/claudebin/claude"
     run_pw create "$SLUG" "$PLAN"
     want_rc 30 "[$label]"
@@ -529,7 +604,7 @@ fallback_create_row() {
     [ "$label" = root ] && git config --global --remove-section plan-worktree
     case "$OUT" in
         *"cd '$wt'"*)
-            PRINTED=$(cd "$M" && PATH="$D/claudebin:$BASEPATH" type_line "$(printed_line "worktree add")" 2>&1)
+            PRINTED=$(cd "$M" && PATH="$(cd "$D/claudebin" && pwd):$BASEPATH" type_line "$(printed_line "worktree add")" 2>&1)
             PRINTED_RC=$? ;;
         *) PRINTED_RC=skipped; bad "[$label] fallback path is not in this case's scratch folder; not running it: $OUT" ;;
     esac
@@ -949,6 +1024,7 @@ fallback_remove_row() {
     run_pw create "$SLUG" "$PLAN"
     WT="$ORCA_WS/$SLUG"
     export ORCA_STATE=starting
+    [ "$WINDOWS" = no ] || git -C "$M" config --local "plan-worktree.$SLUG.launcher" print
     # An earlier cleanup failed; what it said is settled by this removal.
     mkdir -p "$M/.git/plan-worktree"
     echo "failed: earlier" >"$M/.git/plan-worktree/$SLUG-cleanup.log"
@@ -961,14 +1037,14 @@ fallback_remove_row() {
         echo cache >>"$M/.git/info/exclude"
         mkdir "$WT/cache"
         : >"$WT/cache/file"
-        chmod 555 "$WT/cache"
+        keep_folder "$WT/cache"
     fi
     # A commit made after remove had checked is on no other branch.
     [ "$label" = unlanded ] && git -C "$WT" commit -q --allow-empty -m late
     local line
     line=$(printed_line "worktree remove")
     run_printed "worktree remove"
-    [ "$label" != files-left ] || chmod 755 "$WT/cache"
+    [ "$label" != files-left ] || free_folder "$WT/cache"
     if [ "$label" = dirty ]; then
         want_true "[$label] worktree kept" "git -C '$M' worktree list --porcelain | grep -qxF 'worktree $WT'"
         want_true "[$label] branch kept" "git -C '$M' show-ref --verify --quiet refs/heads/plan/$SLUG"
@@ -1180,7 +1256,7 @@ case_claude_flags() {
     claude_case claude-flags
     git -C "$M" config --local plan-worktree.effort high
     git -C "$M" config --local plan-worktree.permission-mode acceptEdits
-    OUT=$(cd "$M" && PLAN_WORKTREE_TEST_PROMPT='/nothing here' PLAN_WORKTREE_TEST_SETTINGS='{"a":false}' \
+    OUT=$(cd "$M" && PLAN_WORKTREE_TEST_PROMPT="${PROMPT%plan}nothing here" PLAN_WORKTREE_TEST_SETTINGS='{"a":false}' \
         PATH="$FAKEBIN:$BASEPATH" bash "$PW" create "$SLUG" "$PLAN" 2>&1)
     RC=$?
     want_rc 0
@@ -1190,7 +1266,7 @@ case_claude_flags() {
     launcher print
     git -C "$M" config --local plan-worktree.permission-mode acceptEdits
     run_pw create "$SLUG" "$PLAN"
-    want_out "&& claude --permission-mode 'acceptEdits' '/plan $SLUG'" "[printed]"
+    want_out "&& claude --permission-mode 'acceptEdits' '$PROMPT $SLUG'" "[printed]"
 }
 
 # Orca's launch has no option for a permission mode, so create refuses before
@@ -1308,7 +1384,7 @@ case_claude_launch_error() {
     want_rc 22
     want_first undelivered
     want_out "error: unknown option"
-    want_out "  next once the cause is repaired, bash '$PW' resume '$SLUG'"
+    want_out "  next once the cause is repaired, ${IN_BASH}bash '$PW' resume '$SLUG'"
     want_eq "seconds watched" 0 "$(cat "$CLAUDE_DIR/clock")"
     want_eq "recorded path" "$WT" "$(record path)"
 }
@@ -1324,7 +1400,7 @@ claude_unusable_row() {
         missing)
             mkdir "$D/bin"
             ln -s "$FAKEBIN/orca" "$D/bin/orca"
-            RUN_PATH="$D/bin:$BASEPATH"
+            RUN_PATH="$(cd "$D/bin" && pwd):$BASEPATH"
             ;;
         *) export CLAUDE_LIST=$label ;;
     esac
@@ -1332,7 +1408,7 @@ claude_unusable_row() {
     RUN_PATH=
     want_rc 30 "[$label]"
     want_first "printed: $2" "[$label]"
-    want_out "cd '$WT' && claude '/plan $SLUG'" "[$label] output"
+    want_out "cd '$WT' && claude '$PROMPT $SLUG'" "[$label] output"
     want_eq "[$label] orca calls" "" "$(cat "$ORCA_LOG")"
     want_eq "[$label] sessions started" "" "$(cat "$CLAUDE_DIR/log")"
     want_eq "[$label] repository state" "$before" "$(state)"
@@ -1364,7 +1440,7 @@ record_failed_row() {
 }
 case_create_record_failed() {
     record_failed_row claude
-    record_failed_row orca
+    with_orca record_failed_row orca
 }
 
 # plan-worktree.setup runs in the new worktree before the session starts, for
@@ -1374,7 +1450,7 @@ setup_row() {
     claude_case "setup-$1"
     launcher "$1"
     [ "$1" = orca ] && WT="$ORCA_WS/$SLUG"
-    git -C "$M" config --local plan-worktree.setup 'printf "%s|%s" "$PWD" "it'"'"'s" >"$SETUP_OUT" && echo noise'
+    git -C "$M" config --local plan-worktree.setup 'printf "%s|%s" "$(pwd -W 2>/dev/null || pwd)" "it'"'"'s" >"$SETUP_OUT" && echo noise'
     OUT=$(cd "$M" && SETUP_OUT="$D/setup.out" PATH="$FAKEBIN:$BASEPATH" bash "$PW" create "$SLUG" "$PLAN" 2>&1)
     RC=$?
     if [ "$1" = print ]; then
@@ -1388,7 +1464,7 @@ setup_row() {
 }
 case_create_setup() {
     setup_row claude
-    setup_row orca
+    with_orca setup_row orca
     setup_row print
 }
 
@@ -1412,7 +1488,7 @@ setup_failed_row() {
 }
 case_create_setup_failed() {
     setup_failed_row claude
-    setup_failed_row orca
+    with_orca setup_failed_row orca
 }
 
 # A setup that did not finish is known to the record: status says so, and resume
@@ -1422,7 +1498,7 @@ setup_repeated_row() {
     claude_case "setup-repeated-$1"
     launcher "$1"
     [ "$1" = orca ] && WT="$ORCA_WS/$SLUG"
-    git -C "$M" config --local plan-worktree.setup "echo \"\$PWD\" >>'$D/runs'; [ -e '$D/repaired' ]"
+    git -C "$M" config --local plan-worktree.setup "{ pwd -W 2>/dev/null || pwd; } >>'$D/runs'; [ -e '$D/repaired' ]"
     run_pw create "$SLUG" "$PLAN"
     want_rc 1 "[$1 create]"
     [ "$1" = claude ] || want_out "closing every terminal of its workspace in Orca" "[$1 create]"
@@ -1447,7 +1523,7 @@ setup_repeated_row() {
 }
 case_setup_repeated() {
     setup_repeated_row claude
-    setup_repeated_row orca
+    with_orca setup_repeated_row orca
 }
 
 # So does one whose session is started by hand: the printed create line records a
@@ -1464,7 +1540,7 @@ case_setup_repeated_by_hand() {
     want_eq "sessions after the create line" "" "$(cat "$CLAUDE_DIR/log")"
     : >"$D/repaired"
     run_pw status "$SLUG"
-    want_out "  next unless plan-worktree.setup still runs in a terminal, cd '$WT' && " "[status]"
+    want_out "  next ${IN_SHELL:+run$IN_SHELL: }unless plan-worktree.setup still runs in a terminal, cd '$WT' && " "[status]"
     want_out "bash -c " "[status]"
     want_not_out "  cleanup " "[status]"
     run_pw resume "$SLUG"
@@ -1522,9 +1598,9 @@ case_resume_meanwhile() {
     resume_meanwhile_row resume-launch
     # Process 1 exists and may not be signalled, as another sandbox's may not.
     recorded_plan starting-foreign-process claude
-    git -C "$M" config --local "plan-worktree.$SLUG.starting" 1
+    git -C "$M" config --local "plan-worktree.$SLUG.starting" $LIVE_PID
     run_pw resume "$SLUG"
-    want_first "refused: the session of $SLUG is being started by process 1" "[foreign process]"
+    want_first "refused: the session of $SLUG is being started by process $LIVE_PID" "[foreign process]"
     want_out "git -C '$M' config --local --unset 'plan-worktree.$SLUG.starting'" "[foreign process]"
     # Without its own claim in the record, resume starts nothing.
     recorded_plan starting-not-recorded claude
@@ -1534,7 +1610,7 @@ case_resume_meanwhile() {
     want_rc 1 "[not recorded]"
     want_first "failed: the record of $SLUG" "[not recorded]"
     want_eq "[not recorded] sessions started" "" "$(cat "$CLAUDE_DIR/log")"
-    git -C "$M" config --local "plan-worktree.$SLUG.starting" 1
+    git -C "$M" config --local "plan-worktree.$SLUG.starting" $LIVE_PID
     # Without Python nobody can tell whether the process exists.
     mkdir "$D/nopython"
     printf '#!/bin/sh\nexit 127\n' >"$D/nopython/python3"
@@ -1546,7 +1622,7 @@ case_resume_meanwhile() {
     # Nor is a worktree removed while a session is being started in it.
     run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 0
     want_rc 13 "[remove]"
-    want_first "refused: the session of $SLUG is being started by process 1" "[remove]"
+    want_first "refused: the session of $SLUG is being started by process $LIVE_PID" "[remove]"
 }
 
 # The user opens a session in the worktree while the setup command runs there.
@@ -1560,13 +1636,13 @@ opened_during_setup_row() {
     run_pw create "$SLUG" "$PLAN"
     want_rc 13 "[$1]"
     want_first "refused: a session was opened in $WT" "[$1]"
-    want_out "  next close it, and then bash '$PW' resume '$SLUG'" "[$1]"
+    want_out "  next close it, and then ${IN_BASH}bash '$PW' resume '$SLUG'" "[$1]"
     want_true "[$1] no other session" "! claude_log_has 'bg cwd=' && ! orca_log_has 'agent launch'"
     want_eq "[$1] recorded path" "$WT" "$(record path)"
 }
 case_opened_during_setup() {
     opened_during_setup_row claude
-    opened_during_setup_row orca
+    with_orca opened_during_setup_row orca
 }
 
 # A setup command may leave a process behind that keeps its output open.
@@ -1591,6 +1667,9 @@ case_resume_before_removal() {
     want_true "[claude] worktree gone" "[ ! -e '$WT' ]"
     want_true "[claude] no session" "! claude_log_has 'bg cwd='"
 
+    if [ "$WINDOWS" = yes ]; then
+    with_orca "resume before and after an Orca removal, a late one, and one not scheduled"
+    else
     recorded_plan resume-before-orca-cleanup orca
     run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 60
     run_pw status "$SLUG"
@@ -1603,6 +1682,7 @@ case_resume_before_removal() {
     unset ORCA_RM_FAIL
     run_pw resume "$SLUG"
     want_first launched "[orca, removal failed]"
+    fi
 
     recorded_plan resume-after-failed-cleanup claude
     export SLEEP_HOOK="echo late >'$WT/late.txt'"
@@ -1623,7 +1703,7 @@ case_resume_before_removal() {
     # The computer slept longer than the delay, and the plan was resumed before
     # the removal woke up.
     local by
-    for by in claude orca; do
+    for by in claude $([ "$WINDOWS" = yes ] || echo orca); do
         recorded_plan "resume-late-removal-$by" "$by"
         export SLEEP_HOOK="[ -e '$D/once' ] || { : >'$D/once'; git -C '$M' config --local plan-worktree.$SLUG.removing 1; cd '$M'; bash '$PW' resume '$SLUG' >'$D/resume'; }"
         run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
@@ -1635,6 +1715,7 @@ case_resume_before_removal() {
         want_eq "[late $by] record kept" "$WT" "$(record path)"
     done
 
+    [ "$WINDOWS" = no ] || return 0
     recorded_plan remove-not-scheduled orca
     export ORCA_TERMINAL_FAIL=1
     run_pw remove "$WT" --delay 60
@@ -1796,7 +1877,7 @@ case_claude_path_taken() {
 case_claude_linked_folder() {
     claude_case linked-folder
     mkdir "$D/disk"
-    ln -s "$D/disk" "$D/main-worktrees"
+    link "$D/disk" "$D/main-worktrees"
     run_pw create "$SLUG" "$PLAN"
     want_first launched
     want_eq "recorded path" "$D/disk/$SLUG" "$(record path)"
@@ -1961,7 +2042,7 @@ case_status_next() {
     next_row claude "claude attach s0" "background 0=waiting/blocked"
     # The command can be pasted into any terminal in the repository.
     next_row claude "bash '$PW' resume '$SLUG'"
-    next_row print "cd '$WT' && claude '/plan $SLUG'"
+    next_row print "cd '$WT' && claude '$PROMPT $SLUG'"
     next_row orca "open the workspace of this plan in Orca first"
     next_row none "open the workspace of this plan in Orca first"
     next_row orca "terminal in Orca" "interactive 0=waiting/-"
@@ -1978,7 +2059,7 @@ case_resume_after_crash() {
     git -C "$M" config --local plan-worktree.model haiku
     # The setup command is the last step before the launch; it ends the script there.
     # At resume the command runs again, and this time it finishes.
-    git -C "$M" config --local plan-worktree.setup "echo run >>'$D/runs'; [ -e '$D/again' ] || { : >'$D/again'; kill -9 \$(ps -o ppid= -p \$PPID); }"
+    git -C "$M" config --local plan-worktree.setup "echo run >>'$D/runs'; [ -e '$D/again' ] || { : >'$D/again'; kill -9 \$(cat /proc/\$PPID/ppid 2>/dev/null || ps -o ppid= -p \$PPID); }"
     run_pw create "$SLUG" "$PLAN" 2>/dev/null
     want_rc 137 "[crash]"
     want_eq "sessions started before the crash" "" "$(cat "$CLAUDE_DIR/log")"
@@ -2109,8 +2190,9 @@ case_resume_printed() {
     run_pw resume "$SLUG"
     want_rc 30
     want_first printed
-    want_out "  cd '$WT' && claude --model 'haiku' '/plan $SLUG'"
+    want_out "  cd '$WT' && claude --model 'haiku' '$PROMPT $SLUG'"
     want_eq "calls" "" "$(cat "$CLAUDE_DIR/log")"
+    [ "$WINDOWS" = no ] || { with_orca "resume with an unusable Orca"; return 0; }
     # So is one whose launcher cannot be used now, and the reason is given.
     recorded_plan resume-orca-unusable orca
     export ORCA_STATE=starting
@@ -2118,7 +2200,7 @@ case_resume_printed() {
     want_rc 30 "[orca]"
     want_first "printed: Orca is not usable here (it is not running)" "[orca]"
     # Started by hand, the session is no longer Orca's to end.
-    want_out "  git -C '$M' config --local 'plan-worktree.$SLUG.launcher' 'print' && cd '$WT' && claude '/plan $SLUG'" "[orca]"
+    want_out "  git -C '$M' config --local 'plan-worktree.$SLUG.launcher' 'print' && cd '$WT' && claude '$PROMPT $SLUG'" "[orca]"
     want_true "[orca] nothing closed" "! orca_log_has 'terminal close'"
 }
 
@@ -2198,7 +2280,7 @@ case_claude_remove() {
     recorded_plan claude-remove claude
     git -C "$M" switch -q -c elsewhere main~1
     sessions "background 0=-/failed" "background 0=busy/working"
-    export CLAUDE_STOP=slow SLEEP_HOOK='ps -o pgid= -p $PPID >"$CLAUDE_DIR/group"'
+    export CLAUDE_STOP=slow SLEEP_HOOK='[ -e /proc/$PPID/winpid ] || ps -o pgid= -p $PPID >"$CLAUDE_DIR/group"'
     run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
     want_rc 0
     want_first "scheduled: removal of $WT in 7s"
@@ -2211,7 +2293,8 @@ stop s0 folder=yes record=yes
 rm s1 folder=no record=no
 rm s0 folder=no record=no" "$(cat "$CLAUDE_DIR/log")"
     # `claude stop` ends the process group of the session that asked for this.
-    want_true "a process group of its own" \
+    # ps cannot say that on Windows; the removal there is checked with a real session.
+    [ "$WINDOWS" = yes ] || want_true "a process group of its own" \
         "[ -s '$CLAUDE_DIR/group' ] && [ \"\$(cat '$CLAUDE_DIR/group')\" != \"\$(ps -o pgid= -p $$)\" ]"
     want_eq "first wait" 7 "$(head -n 1 "$CLAUDE_DIR/sleeps")"
     want_true "worktree gone" "! git -C '$M' worktree list --porcelain | grep -qF '$WT'"
@@ -2241,7 +2324,7 @@ cleanup_kept_row() {
         stuck) export CLAUDE_STOP=stuck ;;
         # It cannot tell what to stop, so it stops nothing.
         blind) export CLAUDE_LIST=garbage CLAUDE_LIST_AT=7; stopped= ;;
-        starting) export SLEEP_HOOK="git -C '$M' config --local plan-worktree.$SLUG.starting 1"; stopped= ;;
+        starting) export SLEEP_HOOK="git -C '$M' config --local plan-worktree.$SLUG.starting $LIVE_PID"; stopped= ;;
         folder_gone) export SLEEP_HOOK="mv '$WT' '$WT-moved'"; stopped= ;;
     esac
     run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
@@ -2263,7 +2346,7 @@ case_claude_cleanup_kept() {
     cleanup_kept_row blind "a session in $TMP/cleanup-kept-blind/main-worktrees/$SLUG did not end within a minute, or the list"
     cleanup_kept_row unmerged "branch plan/$SLUG has commits that main lacks"
     cleanup_kept_row locked "Git could not remove $TMP/cleanup-kept-locked/main-worktrees/$SLUG"
-    cleanup_kept_row starting "the session of $SLUG is being started by process 1"
+    cleanup_kept_row starting "the session of $SLUG is being started by process $LIVE_PID"
     cleanup_kept_row folder_gone "the folder $TMP/cleanup-kept-folder_gone/main-worktrees/$SLUG is gone"
     cleanup_kept_row opened "a session in $TMP/cleanup-kept-opened/main-worktrees/$SLUG did not end within a minute"
 }
@@ -2300,10 +2383,10 @@ case_claude_cleanup_folder_left() {
     echo cache >>"$M/.git/info/exclude"
     mkdir "$WT/cache"
     : >"$WT/cache/file"
-    chmod 555 "$WT/cache"
+    keep_folder "$WT/cache"
     run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
     wait_cleanup
-    chmod 755 "$WT/cache"
+    free_folder "$WT/cache"
     want_eq "branch deleted" "" "$(git -C "$M" branch --list "plan/$SLUG")"
     want_eq "record cleared" "" "$(record path)"
     run_pw status "$SLUG"
@@ -2313,6 +2396,8 @@ case_claude_cleanup_folder_left() {
 # status still says that one was scheduled and has not finished.
 case_claude_cleanup_interrupted() {
     recorded_plan interrupted claude
+    # The script's copy that a killed cleanup leaves on Windows goes with the fixture.
+    export TMPDIR="$D"
     export SLEEP_HOOK='kill -9 $PPID'
     run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
     want_first scheduled
@@ -2427,6 +2512,245 @@ case_remove_by_orca() {
     done
 }
 
+# On Windows create, resume and remove refuse Orca, by the setting or the record,
+# say which launchers work, and change nothing.
+case_windows_orca() {
+    [ "$WINDOWS" = yes ] || return 0
+    local how before
+    recorded_plan windows-orca orca
+    for how in resume remove; do
+        before=$(state)
+        case $how in
+            resume) run_pw resume "$SLUG" ;;
+            remove) run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 0 ;;
+        esac
+        want_rc 13 "[$how]"
+        want_out "where claude and print work" "[$how]"
+        want_eq "[$how] repository state" "$before" "$(state)"
+    done
+    fixture windows-orca-setting
+    launcher orca
+    before=$(state)
+    run_pw create "$SLUG" "$PLAN"
+    want_rc 13 "[create]"
+    want_first "refused: Orca is not supported on Windows; set plan-worktree.launcher to claude or print" "[create]"
+    want_eq "[create] repository state" "$before" "$(state)"
+    want_eq "orca calls" "" "$(cat "$ORCA_LOG")"
+    want_eq "claude calls" "" "$(cat "$CLAUDE_DIR/log")"
+}
+
+# windows_root_row <label> <root> <folder>: with that plan-worktree.root the printed
+# line makes the worktree in <folder> below this fixture and find knows it by Git's
+# spelling, however the root was written.
+windows_root_row() {
+    fixture "windows root $1"
+    launcher print
+    local root=$2 wt="$D/$3/main/$SLUG"
+    git -C "$M" config --local plan-worktree.root "$root"
+    run_pw create "$SLUG" "$PLAN"
+    want_rc 30 "[$1]"
+    want_out "run this in Git Bash instead" "[$1]"
+    RUN_WITH="$FAKEBIN:$BASEPATH" run_printed "worktree add"
+    want_eq "[$1] started" "run cwd=$wt args=/plan $SLUG" "$(cat "$CLAUDE_DIR/log")"
+    run_pw find "$SLUG"
+    want_first "found: $SLUG at $wt on plan/$SLUG" "[$1]"
+    want_eq "[$1] Git's spelling" "worktree $wt" "$(git -C "$M" worktree list --porcelain | grep "^worktree .*/$SLUG\$")"
+}
+case_windows_root() {
+    [ "$WINDOWS" = yes ] || return 0
+    local d="$TMP/windows root"
+    windows_root_row mixed "$d mixed/trees" trees
+    windows_root_row back "$(cygpath -w "$d back")\\trees\\" trees
+    windows_root_row unix "$(cygpath -u "$d unix")/trees" trees
+    # Typed in another case than the folder has.
+    mkdir -p "$d case/Trees"
+    windows_root_row case "$d case/tREES" Trees
+}
+
+# remove knows a worktree however its path is written.
+case_windows_remove_spelling() {
+    [ "$WINDOWS" = yes ] || return 0
+    local given
+    recorded_plan windows-spelling print
+    link "$D/main-worktrees" "$D/linked"
+    for given in "$(cygpath -u "$WT")" "$(cygpath -w "$WT")" "${WT^^}" "$D/linked/$SLUG"; do
+        run_pw remove "$given" --delete-branch "plan/$SLUG" --delay 0
+        want_first "printed: $WT is kept" "[$given]"
+        want_out "remove-section 'plan-worktree.$SLUG'" "[$given]"
+    done
+    run_pw remove "$(cygpath -w "$M")" --delay 0
+    want_first "refused: $M is the main checkout"
+}
+
+# A junction in a worktree leads to files elsewhere, such as shared packages. No way
+# of removing the worktree deletes those.
+case_windows_junction() {
+    [ "$WINDOWS" = yes ] || return 0
+    local how shared line
+    for how in cleanup printed untrusted; do
+        if [ "$how" = untrusted ]; then claude_case "junction-$how"; else recorded_plan "junction-$how" claude; fi
+        shared="$D/shared packages"
+        mkdir -p "$shared/deep"
+        echo keep >"$shared/deep/file"
+        echo node_modules >>"$M/.git/info/exclude"
+        if [ "$how" = untrusted ]; then
+            # A create that fails removes the worktree it made.
+            export -f link
+            export WINDOWS CLAUDE_BG=untrusted
+            git -C "$M" config --local plan-worktree.setup "link '$shared' '$WT/node_modules'"
+            run_pw create "$SLUG" "$PLAN"
+            want_first "failed: Claude Code does not trust" "[$how]"
+        else
+            mkdir "$WT/node_modules"
+            link "$shared" "$WT/node_modules/it's [a] link"
+            if [ "$how" = cleanup ]; then
+                run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
+                want_first scheduled "[$how]"
+                wait_cleanup
+            else
+                git -C "$M" config --local "plan-worktree.$SLUG.launcher" print
+                run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 0
+                line=$(printed_line "worktree remove")
+                # Not while the worktree holds other work.
+                echo late >"$WT/late.txt"
+                run_printed "worktree remove"
+                want_true "[$how] link kept with the worktree" "[ -e \"$WT/node_modules/it's [a] link/deep/file\" ]"
+                rm "$WT/late.txt"
+                run_printed "worktree remove"
+            fi
+        fi
+        want_true "[$how] worktree gone" "[ ! -e '$WT' ]"
+        want_eq "[$how] the shared file" keep "$(cat "$shared/deep/file" 2>/dev/null)"
+    done
+    # Git's own check follows this setting and would see nothing. Neither the late file
+    # nor what the junction leads to may go.
+    recorded_plan junction-hidden print
+    echo node_modules >>"$M/.git/info/exclude"
+    git -C "$M" config status.showUntrackedFiles no
+    mkdir "$D/out"
+    echo keep >"$D/out/file"
+    link "$D/out" "$WT/node_modules"
+    run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 0
+    echo late >"$WT/late.txt"
+    run_printed "worktree remove"
+    want_true "[hidden] everything kept" "[ -e '$WT/late.txt' ] && [ -e '$D/out/file' ] && [ -e '$WT/node_modules' ]"
+    # A worktree that Git keeps, keeps its links.
+    rm "$WT/late.txt"
+    git -C "$M" worktree lock "$WT"
+    run_printed "worktree remove"
+    want_true "[locked] link kept" "[ -e '$WT/node_modules/file' ]"
+    git -C "$M" worktree unlock "$WT"
+    # A junction where Git tracks a symbolic link, hidden from its status.
+    git -C "$M" config core.symlinks false
+    printf target >"$WT/l"
+    git -C "$WT" update-index --add --cacheinfo "120000,$(git -C "$WT" hash-object -w l),l"
+    git -C "$WT" commit -qm l
+    git -C "$M" merge -q --ff-only "plan/$SLUG"
+    git -C "$WT" update-index --assume-unchanged l
+    rm "$WT/l"
+    link "$D/out" "$WT/l"
+    echo l >>"$M/.git/info/exclude"
+    want_eq "[tracked link] Git sees no change" "" "$(git -C "$WT" status --porcelain --untracked-files=all)"
+    run_printed "worktree remove"
+    want_true "[tracked link] everything kept" "[ -e '$D/out/file' ] && [ -e '$WT/node_modules/file' ]"
+    want_true "[tracked link] named" "case \"\$PRINTED\" in *'/l is a junction where Git tracks'*) ;; *) false ;; esac"
+    # A junction in place of a folder that Git tracks, whose first entry is a link:
+    # nothing is removed, and the message names it.
+    recorded_plan junction-tracked claude
+    git -C "$M" config core.symlinks false
+    mkdir "$WT/d" "$D/out"
+    printf target >"$WT/d/a"
+    echo b >"$WT/d/b"
+    git -C "$WT" add d
+    git -C "$WT" update-index --cacheinfo "120000,$(git -C "$WT" hash-object -w d/a),d/a"
+    git -C "$WT" commit -qm d
+    git -C "$M" merge -q --ff-only "plan/$SLUG"
+    cp "$WT/d/"* "$D/out/"
+    rm -r "${WT:?}/d"
+    link "$D/out" "$WT/D"
+    want_eq "[tracked] Git sees no change" "" "$(git -C "$WT" status --porcelain)"
+    run_pw remove "$WT" --delete-branch "plan/$SLUG" --delay 7
+    want_first scheduled "[tracked]"
+    wait_cleanup
+    want_true "[tracked] files kept" "[ -e '$D/out/a' ] && [ -e '$D/out/b' ]"
+    want_true "[tracked] named" "grep -q '/D is a link to a folder' '$CLEANUP_LOG'"
+    want_eq "[tracked] record kept" "$WT" "$(record path)"
+}
+
+# The removal goes on when everything that asked for it is ended, as `claude stop` does.
+case_windows_cleanup_outlives() {
+    [ "$WINDOWS" = yes ] || return 0
+    recorded_plan windows-outlives claude
+    echo "while [ ! -e '$D/ended' ]; do /bin/sleep 0.1; done" >"$D/sleep-hook"
+    printf '%s\n' "cd '$M' && PATH='$FAKEBIN:$BASEPATH' SLEEP_ALWAYS='$D/sleep-hook' '$BASH' '$PW' remove '$WT' --delete-branch 'plan/$SLUG' --delay 7 >'$D/said' 2>&1; : >'$D/asked'; /bin/sleep 60" >"$D/session"
+    python3 -c 'import subprocess, sys
+session = subprocess.Popen([sys.argv[1], sys.argv[2] + "/session"])
+open(sys.argv[2] + "/pid", "w").write(str(session.pid))
+session.wait()' "$TEST_BASH" "$D" &
+    local i
+    for i in $(seq 1 200); do [ ! -e "$D/asked" ] || break; /bin/sleep 0.1; done
+    MSYS_NO_PATHCONV=1 "$(cygpath -S)/taskkill.exe" /F /T /PID "$(cat "$D/pid")" >/dev/null 2>&1
+    wait
+    OUT=$(cat "$D/said")
+    want_first scheduled
+    want_true "worktree there when the session ended" "[ -e '$WT' ]"
+    : >"$D/ended"
+    wait_cleanup
+    want_true "worktree gone" "[ ! -e '$WT' ]"
+    want_eq "record cleared" "" "$(record path)"
+}
+
+# The settings are part of the printed command, quoted for a shell.
+case_windows_printed_settings() {
+    [ "$WINDOWS" = yes ] || return 0
+    fixture windows-printed-settings
+    launcher print
+    git -C "$M" config --local plan-worktree.effort high
+    run_pw create "$SLUG" "$PLAN"
+    want_out "&& claude --effort 'high' '$PROMPT $SLUG'" "[effort alone]"
+    git -C "$M" config --local plan-worktree.model 'opus[1m]'
+    run_pw create "$SLUG" "$PLAN"
+    want_out "&& claude --model 'opus[1m]' --effort 'high' '$PROMPT $SLUG'" "[both]"
+}
+
+# Started by a path with backslashes, the script still names itself as a command
+# that can be pasted.
+case_windows_own_path() {
+    [ "$WINDOWS" = yes ] || return 0
+    recorded_plan windows-own-path claude
+    OUT=$(cd "$M" && PATH="$FAKEBIN:$BASEPATH" bash "$(cygpath -w "$PW")" status "$SLUG" 2>&1)
+    want_out "bash '$PW' resume '$SLUG'"
+}
+
+# The session that asked for a removal has the worktree as its folder until it ends.
+# The cleanup waits for that instead of leaving half of it. No copy of the script stays.
+case_windows_folder_in_use() {
+    [ "$WINDOWS" = yes ] || return 0
+    recorded_plan windows-in-use claude
+    mkdir "$D/temp"
+    # The first wait is the delay; the holder goes at the third.
+    (cd "$WT/plans" && exec python3 -c 'import os, sys, time
+open(sys.argv[1] + "/holds", "w").close()
+end = time.monotonic() + 90
+while not os.path.exists(sys.argv[1] + "/free") and time.monotonic() < end: time.sleep(0.05)' "$D") &
+    local i
+    for i in $(seq 1 100); do [ ! -e "$D/holds" ] || break; /bin/sleep 0.1; done
+    cat >"$D/sleep-hook" <<EOF
+[ "\$(wc -l <'$CLAUDE_DIR/sleeps')" -lt 3 ] || { : >'$D/free'; /bin/sleep 1; }
+EOF
+    export SLEEP_ALWAYS="$D/sleep-hook"
+    OUT=$(cd "$M" && TMPDIR="$D/temp" PATH="$FAKEBIN:$BASEPATH" bash "$PW" remove "$WT" --delete-branch "plan/$SLUG" --delay 7 2>&1)
+    want_first scheduled
+    wait_cleanup
+    unset SLEEP_ALWAYS
+    want_true "worktree gone" "[ ! -e '$WT' ]"
+    want_eq "record cleared" "" "$(record path)"
+    want_true "waited" "[ \"\$(wc -l <'$CLAUDE_DIR/sleeps')\" -ge 3 ]"
+    for i in $(seq 1 30); do [ -n "$(ls "$D/temp")" ] || break; /bin/sleep 0.1; done
+    want_eq "no copy of the script left" "" "$(ls "$D/temp")"
+    wait
+}
+
 # ── Runner ──────────────────────────────────────────────────────────────────
 
 # With no names, every case runs, in eight groups at the same time: each group is
@@ -2463,6 +2787,9 @@ for name in "$@"; do
     fi
     RUN_IN=
     RUN_PATH=
-    "case_$name"
+    case "$ORCA_CASES" in
+        *" $name "*) with_orca "case_$name" ;;
+        *) "case_$name" ;;
+    esac
 done
 COMPLETED=yes

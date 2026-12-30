@@ -96,7 +96,8 @@ starts a background session of Claude Code, which `claude agents` lists and
 `claude attach <id>` opens; `orca` starts one in an Orca terminal; `print` starts
 nothing and prints the commands. A launcher that cannot be used prints them too,
 and no other is tried in its place. The launcher that started a plan is recorded
-with it, and `status`, `resume` and `remove` follow that record.
+with it, and `status`, `resume` and `remove` follow that record. On Windows `orca`
+is refused, and printed commands are for Git Bash.
 
 Whatever the helper reports, the result relays it, and a `next` line in it is for
 the operator. When it reports `printed`, the result gives the reason and shows

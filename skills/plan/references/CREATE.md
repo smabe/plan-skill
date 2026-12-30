@@ -209,7 +209,9 @@ on `<branch>`, and recommend yes. Say what a yes means:
 - After approval, each plan, this one included, runs in a worktree of its own and
   starts by itself, as a background session of Claude Code unless
   `plan-worktree.launcher` says otherwise. Where the helper cannot start it, the
-  approval prints the one command that does.
+  approval prints the one command that does. On Windows without a `claude`
+  command, as with only the desktop app, say that this means starting each plan
+  by hand until the Claude Code command line is installed.
 - `/commit` in any linked worktree of this repository, not only a plan's, will
   put its commits on the local `<branch>`.
 - Nothing is pushed.

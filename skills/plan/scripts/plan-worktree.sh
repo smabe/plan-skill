@@ -101,8 +101,11 @@ unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
 # IN_SHELL says where a printed command has to be pasted, and PROMPT is what
 # /plan is written as: Git Bash turns an argument like /plan into a path below its
 # own folder for a program that is not its own, and //plan into /plan.
-WINDOWS=no IN_SHELL= PROMPT=/plan
-case "$OSTYPE" in msys* | cygwin*) WINDOWS=yes IN_SHELL=" in Git Bash" PROMPT=//plan ;; esac
+# BASH_PROGRAM is this bash there, because PATH can have WSL's first.
+WINDOWS=no IN_SHELL= PROMPT=/plan BASH_PROGRAM=bash
+case "$OSTYPE" in
+    msys* | cygwin*) WINDOWS=yes IN_SHELL=" in Git Bash" PROMPT=//plan BASH_PROGRAM=$BASH ;;
+esac
 
 # python <argument>...: Python through the launcher in the auto-review skill,
 # which is installed beside this one. Its path is worked out with what bash has
@@ -117,8 +120,13 @@ if [ -z "$PYTHON_SH" ]; then
     case "$PYTHON_SH" in */*) PYTHON_SH=${PYTHON_SH%/*} ;; *) PYTHON_SH=. ;; esac
     PYTHON_SH=$(CDPATH= cd -- "$PYTHON_SH" && pwd -P)/../../auto-review/scripts/python.sh
 fi
-unset PLAN_WORKTREE_PYTHON_SH
+# COPY is the temporary copy of this script that a cleanup on Windows runs from.
+COPY=${PLAN_WORKTREE_COPY:-}
+unset PLAN_WORKTREE_PYTHON_SH PLAN_WORKTREE_COPY
 python() { "$BASH" "$PYTHON_SH" "$@"; }
+
+NO_CLAUDE="claude is not on PATH"
+[ "$WINDOWS" = no ] || NO_CLAUDE="claude is not on PATH, and a background session needs the Claude Code command line, which the desktop app does not bring"
 
 say() { printf '%s\n' "$@"; }
 # Every deliberate exit goes through finish. Any other exit (an unbound
@@ -136,6 +144,7 @@ on_exit() {
     local rc=$?
     [ -z "${CLAIMED:-}" ] || git -C "$MAIN" config --local --unset "plan-worktree.$CLAIMED.starting" 2>/dev/null
     [ -z "${REMOVING:-}" ] || git -C "$MAIN" config --local --unset "plan-worktree.$REMOVING.removing" 2>/dev/null
+    [ -z "$COPY" ] || rm -f -- "$COPY"
     if [ "${FINISHED:-no}" != yes ]; then
         say "failed: plan-worktree.sh stopped unexpectedly (exit $rc); see the error above"
         exit 1
@@ -186,7 +195,9 @@ q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # resume_command <slug>: the command that resumes the plan, for the user to paste
 # into a terminal in this repository.
 resume_command() {
-    printf 'bash %s resume %s' "$(q "$(cd "$(dirname "$0")" && pwd)/$(basename "$0")")" "$(q "$1")"
+    local file=$0
+    [ "$WINDOWS" = no ] || file=${file//\\//}
+    printf '%sbash %s resume %s' "${IN_SHELL:+in Git Bash: }" "$(q "$(cd "$(dirname "$file")" && pwd)/$(basename "$file")")" "$(q "$1")"
 }
 
 # jget <json> <dotted.path>: print that member of <json> (a string or number;
@@ -294,7 +305,7 @@ end_sessions() {
 # read_sessions <slug>: session_word for the located worktree of a plan. Finishes
 # as "unknown" when it has no answer.
 read_sessions() {
-    WHY="claude is not on PATH"
+    WHY=$NO_CLAUDE
     if command -v claude >/dev/null 2>&1; then
         WHY="the list of Claude Code sessions could not be read, which takes python3 too"
         session_word "$WT_PATH" && return 0
@@ -339,7 +350,7 @@ need_python() {
 # claude_usable: Claude Code can start a background session here and list it.
 # When it cannot, WHY says why.
 claude_usable() {
-    WHY="claude is not on PATH"
+    WHY=$NO_CLAUDE
     command -v claude >/dev/null 2>&1 || return 1
     need_python "Claude Code's"
     WHY="claude agents --json did not give a session list that can be read"
@@ -357,11 +368,14 @@ claude_rows() {
     list=$(claude agents --json --all </dev/null 2>/dev/null) || return 1
     printf '%s' "$list" | python -I -c '
 import json, os, sys
-want = os.path.realpath(sys.argv[1])
+sys.stdout.reconfigure(newline="\n")
+def real(path):
+    return os.path.normcase(os.path.realpath(path))
+want = real(sys.argv[1])
 rows = json.load(sys.stdin)
 if not isinstance(rows, list):
     sys.exit(1)
-rows = [r for r in rows if (os.path.realpath(r["cwd"]) + os.sep).startswith(want + os.sep)]
+rows = [r for r in rows if (real(r["cwd"]) + os.sep).startswith(want + os.sep)]
 rows.sort(key=lambda r: r["startedAt"], reverse=True)
 for r in rows:
     print(r.get("id", "-"), "live" if r.get("pid") else "gone", r.get("status", "-"), r.get("state", "-"))
@@ -388,6 +402,20 @@ clear_record() {
     git -C "$MAIN" config --local --remove-section "plan-worktree.$1"
 }
 
+# Git for Windows empties the folder that a junction in a worktree leads to when it
+# removes the worktree. UNLINK is a shell command that takes the links out of the
+# worktree $1 first, and Git may remove the worktree only when it succeeded. It stops,
+# with nothing changed, where Git would refuse the removal ($2 is "force" for one that
+# is forced), and where Git may not see what is there: its own check follows the
+# user's status settings. A symbolic link that Git tracks stays, because Git deletes
+# only the link; a junction at a tracked path, or with tracked files behind it, stops
+# the removal. Git is asked once, because a folder of packages can hold thousands of
+# links.
+UNLINK='set -o pipefail; shopt -s nocasematch; n=$(printf "\nx"); n=${n%x}; w=$1; stop() { echo "$1"; exit 1; }; d=$(git --no-optional-locks -C "$w" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) && [ -z "$d" ] || { echo "$d"; stop "$w has uncommitted or untracked files, or could not be read"; }; g=$(git -C "$w" rev-parse --absolute-git-dir) || exit 1; [ ! -e "$g/locked" ] || stop "$w is a locked worktree"; m=$(git -C "$w" ls-files -s) || exit 1; case "${2:-} $n$m" in force\ *) ;; *"${n}160000 "*) stop "$w has a submodule, and Git removes it only by force" ;; esac; t=$(git -c core.quotePath=false -C "$w" ls-files --recurse-submodules) || exit 1; t=$n$t$n; /usr/bin/find "$w" -type l | { gone=(); while IFS= read -r l; do f=${l#"$w"/}; case $t in *"$n$f/"*) stop "$l is a link to a folder whose files Git tracks here; remove the link first" ;; *"$n$f$n"*) case $("$(/usr/bin/cygpath -S)/fsutil.exe" reparsepoint query "$(/usr/bin/cygpath -w "$l")" 2>&1) in *0xa000000c*) ;; *) stop "$l is a junction where Git tracks something else; remove it first" ;; esac ;; *) gone+=("$l") ;; esac; done; [ ${#gone[@]} -eq 0 ] || printf "%s\0" "${gone[@]}" | /usr/bin/xargs -0 rm -f --; }'
+unlink_folders() {
+    [ "$WINDOWS" = no ] || "$BASH" -c "$UNLINK" bash "$1"
+}
+
 # discard_new <slug> <launcher> <worktree> <branch>: remove a worktree create has
 # just made, its branch and its record. Nothing is forced: Git, or Orca, refuses
 # a worktree that holds files, and the branch goes only while $LANDING has all
@@ -397,6 +425,7 @@ discard_new() {
     if [ "$2" = orca ]; then
         (cd "$MAIN" && orca worktree rm --worktree "path:$3") || return 1
     else
+        unlink_folders "$3" || return 1
         git -C "$MAIN" worktree remove "$3" || return 1
     fi
     git -C "$MAIN" merge-base --is-ancestor "refs/heads/$4" "refs/heads/$LANDING" &&
@@ -431,14 +460,20 @@ claim() {
 # any when Python cannot run (an exit status above 1) to tell.
 being_started() {
     STARTING=$(git -C "$MAIN" config --local --get "plan-worktree.$1.starting" 2>/dev/null) || return 1
-    python -I -c '
+    if [ "$WINDOWS" = yes ]; then
+        # The number is one of Git Bash's own, which only its process list knows.
+        case "$STARTING" in '' | *[!0-9]*) return 1 ;; esac
+        [ -e "/proc/$STARTING" ] || return 1
+    else
+        python -I -c '
 import os, sys
 try:
     os.kill(int(sys.argv[1]), 0)
 except PermissionError:
     pass
 ' "$STARTING" 2>/dev/null
-    [ $? -ne 1 ] || return 1
+        [ $? -ne 1 ] || return 1
+    fi
     NEXT="  next its session is being started by process $STARTING; look again in a minute. If that process is something else, run git -C $(q "$MAIN") config --local --unset $(q "plan-worktree.$1.starting")"
 }
 
@@ -484,7 +519,7 @@ run_setup() {
     local said code=0 out
     if [ -n "$SETUP" ]; then
         out=$(mktemp) || finish 1 "failed: no temporary file could be made for the output of plan-worktree.setup; no session was started; $(setup_again "$1")" "  path $2" "  branch $3" ${4:+"  $4"}
-        (cd "$2" && bash -c "$SETUP" >"$out" 2>&1 </dev/null) || code=$?
+        (cd "$2" && "$BASH_PROGRAM" -c "$SETUP" >"$out" 2>&1 </dev/null) || code=$?
         said=$(cat "$out")
         rm -f "$out"
         [ "$code" -eq 0 ] || finish 1 "failed: plan-worktree.setup exited $code in $2; no session was started; $(setup_again "$1")" \
@@ -1038,10 +1073,11 @@ kept_line() {
 # cmd_cleanup as a process of its own and finish. `claude stop` ends every process
 # of the calling session, so the cleanup gets a process session of its own and
 # works from the main checkout. It runs from a copy of this script in memory,
-# because the file itself may be inside the worktree.
+# because the file itself may be inside the worktree. A command line on Windows is
+# too short for that, so there the copy is a temporary file, which it deletes.
 schedule_cleanup() {
-    local log b lines="  path $2"
-    local -a named=()
+    local log b lines="  path $2" copy=
+    local -a named=() from=()
     while IFS= read -r b; do
         [ -n "$b" ] || continue
         named+=("$b")
@@ -1049,19 +1085,30 @@ schedule_cleanup() {
   branch $b"
     done <<<"$4"
     log=$(cleanup_log "$1")
+    if [ "$WINDOWS" = yes ]; then
+        copy=$(mktemp) && COPY=$copy && cat "$0" >"$copy" || finish 1 "failed: no temporary copy of plan-worktree.sh could be made; nothing was scheduled"
+        from=("$(/usr/bin/cygpath -m "$BASH")" "$copy")
+    else
+        from=(bash -c "$(cat "$0")" plan-worktree.sh)
+    fi
     # The first line says when, for a cleanup that is cut short.
     if ! { mark_removing "$1" $(($3 + 300)) && mkdir -p "${log%/*}" &&
         say "scheduled $(date '+%Y-%m-%d %H:%M') for $3 seconds later" >"$log" &&
-        PLAN_WORKTREE_PYTHON_SH=$PYTHON_SH python -I - "$log" "$MAIN" bash -c "$(cat "$0")" plan-worktree.sh cleanup "$1" "$2" "$3" ${named[@]+"${named[@]}"}; } 2>/dev/null <<'PY'
-import subprocess, sys
+        PLAN_WORKTREE_COPY=$copy PLAN_WORKTREE_PYTHON_SH=$PYTHON_SH python -I - "$log" "$MAIN" "${from[@]}" cleanup "$1" "$2" "$3" ${named[@]+"${named[@]}"}; } 2>/dev/null <<'PY'
+import os, subprocess, sys
+if os.name == "nt":
+    own = {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+else:
+    own = {"start_new_session": True}
 with open(sys.argv[1], "a") as log:
     subprocess.Popen(sys.argv[3:], cwd=sys.argv[2], stdin=subprocess.DEVNULL,
-                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                     stdout=log, stderr=subprocess.STDOUT, **own)
 PY
     then
         REMOVING=$1
         finish 1 "failed: the cleanup of $2 could not be started; nothing was scheduled" "  log $log"
     fi
+    COPY= # the cleanup's own now
     finish 0 "scheduled: removal of $2 in ${3}s, in the background" "$lines" "  delay $3" "  log $log"
 }
 
@@ -1077,6 +1124,47 @@ cleanup_note() {
         "failed: "*) NOTE="  cleanup $last (log: $log)" ;;
         *) NOTE="  cleanup $(head -n 1 "$log") and has not finished; if that was more than 5 minutes ago, it was cut short and remove has to run again (log: $log)" ;;
     esac
+}
+
+# wait_unused <worktree>: on Windows, wait up to a minute until no program has a file
+# or folder there open, or has one as its current folder. Git could not delete those.
+# Only looks: it asks for the right to delete each, which is refused while in use.
+wait_unused() {
+    local waited=0
+    [ "$WINDOWS" = yes ] || return 0
+    until python -I - "$1" <<'PY' 2>/dev/null
+import ctypes, os, sys
+from ctypes import wintypes
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.CreateFileW.restype = wintypes.HANDLE
+kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                 ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+def used(path):
+    # DELETE and write, which a running program does not allow; shared with all,
+    # existing; BACKUP_SEMANTICS for a folder and
+    # OPEN_REPARSE_POINT for a link itself.
+    handle = kernel32.CreateFileW(path, 0x10002, 7, None, 3, 0x02200000, None)
+    if handle == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error() == 32
+    kernel32.CloseHandle(handle)
+    return False
+
+
+root = "\\\\?\\" + os.path.abspath(sys.argv[1])
+if used(root):
+    sys.exit(3)
+for folder, folders, files in os.walk(root):
+    if any(used(os.path.join(folder, name)) for name in folders + files):
+        sys.exit(3)
+PY
+    do
+        [ $? -eq 3 ] && [ "$waited" -lt 60 ] || return 0
+        sleep 3
+        waited=$((waited + 3))
+    done
 }
 
 # cmd_cleanup <slug> <worktree> <delay> [branch]...: what schedule_cleanup leaves
@@ -1103,6 +1191,9 @@ cmd_cleanup() {
         git -C "$MAIN" merge-base --is-ancestor "refs/heads/$b" "refs/heads/$LANDING" ||
             finish 1 "failed: branch $b has commits that $LANDING lacks; nothing was removed"
     done
+    local said
+    said=$(unlink_folders "$wt" 2>&1) || finish 1 "$said" "failed: Git could not remove $wt ($(printf '%s\n' "$said" | tail -n 1)); nothing was removed"
+    wait_unused "$wt"
     # Git deletes the files first and forgets the worktree even when some of them
     # would not go.
     if ! git -C "$MAIN" worktree remove "$wt"; then
@@ -1121,6 +1212,8 @@ cmd_cleanup() {
         esac
     done <<<"$rows"
     [ -z "$left" ] || finish 1 "failed: $wt was removed, but not ${left#, }"
+    # This process writes to its log, and Windows deletes no file that is open.
+    [ "$WINDOWS" = no ] || exec >/dev/null 2>&1
     rm -f "$(cleanup_log "$slug")"
     finish 0 "removed: $wt"
 }
@@ -1240,8 +1333,9 @@ EOF
         # stay, the chain goes on, as the cleanup does. One that Git no longer
         # lists at the start was removed before, and the record may since belong to
         # a new execution elsewhere.
-        local cmds
-        cmds="  { git -C $(q "$MAIN") worktree list --porcelain | grep -qxF $(q "worktree $wt") || { echo $(q "$wt is no longer a worktree; nothing was done"); false; }; } && ${clean}{ git -C $(q "$MAIN") worktree remove$force $(q "$wt") || ! git -C $(q "$MAIN") worktree list --porcelain | grep -qxF $(q "worktree $wt"); }"
+        local cmds unlink=
+        [ "$WINDOWS" = no ] || unlink="bash -c $(q "$UNLINK") bash $(q "$wt")${force:+ force} && "
+        cmds="  { git -C $(q "$MAIN") worktree list --porcelain | grep -qxF $(q "worktree $wt") || { echo $(q "$wt is no longer a worktree; nothing was done"); false; }; } && ${clean}${unlink}{ git -C $(q "$MAIN") worktree remove$force $(q "$wt") || ! git -C $(q "$MAIN") worktree list --porcelain | grep -qxF $(q "worktree $wt"); }"
         while IFS= read -r b; do
             [ -n "$b" ] && cmds="$cmds && { $(delete_landed "$b") || echo $(q "$(kept_line "$b")"); }"
         done <<EOF

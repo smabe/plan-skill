@@ -3,10 +3,10 @@
 ## Status & cold-start
 **Approval: APPROVED 2026-12-29**
 **Authored at: 4bb18775671300e3a554f5b169fc6a47f5236272**
-Current: P1 to P6 done, except P1 questions 3, 4 and 6; P7 written, its live check open
-Read: `plans/windows-support-p7.md`
-Next: the operator accepts the trust prompt in `session-repo`, then P7's live check
-Blockers: that trust prompt
+Current: P1 to P7 done; the README of P8 is drafted
+Read: `plans/windows-support-p8.md`
+Next: the operator agrees to setting the `~/.claude/skills` link aside, then P8's acceptance run
+Blockers: that answer
 Validation: 12 suites pass in the Unix check and in the Windows check
 Audit: cycles 1 and 2 closed clean, each in round 3; A1 to A16 closed.
 Approval provenance: asked to approve the plan, the operator answered that they would run it on their own Windows PC and asked for it to be committed and pushed, and then chose to push `main`. The changes that followed from running it there were made and audited after that answer.

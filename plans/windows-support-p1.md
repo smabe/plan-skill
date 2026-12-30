@@ -5,9 +5,9 @@ on Unix, and the observed answers P5 and P7 are blocked on. It changes no shippe
 file.
 
 ## Current state
-Current: done except questions 3, 4 and 6
-Next: the operator accepts the trust prompt in `session-repo`; then those questions, before P7
-Blockers: none for P2 to P6
+Current: done; question 7 skipped with Codex
+Next: none
+Blockers: none
 Validation: both checks return output and exit status; Unix baseline 11 suites, 0 failed
 
 ## Locked decisions
@@ -53,10 +53,10 @@ Questions, each answered by an observation and its command:
 Observed 2026-12-29: Windows build 26300, Git 2.53.0 (`MSYSTEM=MINGW64`), jq 1.8.1, Claude Code 2.1.268. `python3` is a working Store Python 3.13, `python` 3.12, `py -3` 3.13.
 1. `claude` is a native program; `--version` and `auth status` work from Git Bash.
 2. `/plan demo` reaches a native program as `C:/Program Files/Git/plan demo`; `//plan demo` arrives as `/plan demo`.
-3. Waiting for the operator.
-4. Waiting for the operator.
+3. Yes, once the repository is trusted and the command line is logged in; the session outlives the shell that started it.
+4. `claude_rows` reads real sessions correctly: running, idle, waiting and stopped were each reported as the session was. `claude stop` works, and the entry is gone after a removal.
 5. A process started by native Python outlives its shell plainly, with `DETACHED_PROCESS` and with `CREATE_NO_WINDOW`, the last two with `CREATE_NEW_PROCESS_GROUP`. `CREATE_BREAKAWAY_FROM_JOB` is refused (access denied): the session runs in a job. A process started through WMI (`Win32_Process.Create`, hidden window) is outside that job and survives too. Survival of `claude stop` is still to be tested.
-6. Waiting for the operator.
+6. Short: a removal with a delay of 3 or 5 seconds took the folder away at its first try, within about 7 seconds in all.
 7. Skipped with Codex.
 8. Unix: all 11 suites pass. Windows: 8 of the 11 fail before any change; each later phase records its own suites.
 9. **Yes, it deletes them.** `git worktree remove`, with and without `--force`, emptied the target of an ignored junction inside the worktree and exited 0. P7 has to unlink junctions first.
